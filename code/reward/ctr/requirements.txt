@@ -1,0 +1,6 @@
+# 训练/推理依赖（说明：torch 与 numpy 由基础镜像提供，这里只做版本登记）
+# 创建环境：python3 -m venv --without-pip --system-site-packages .venv
+torch>=2.1
+numpy>=1.21
+# 本地画图/分析用（训练不需要）
+matplotlib>=3.5

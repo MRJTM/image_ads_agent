@@ -1,0 +1,12 @@
+tmp/
+.venv/
+code/rl/envs/venv_rl/
+data
+__pycache__/
+*.pyc
+outputs/*
+!outputs/overview.md
+models
+.hf_cache/
+span.log
+shared_context/**/__pycache__/

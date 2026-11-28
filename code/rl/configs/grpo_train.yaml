@@ -1,0 +1,41 @@
+# GRPO 多步训练配置：code/rl/train.py 读取，所有字段都能被 CLI / 环境变量覆盖。
+#
+# 每步一个子进程：python code/rl/run_debug.py --max-steps 1 --resume-from <上一步
+# adapter>；train.py 只做编排、断点与汇总，不改训练内部。
+#
+# 规模由提交者决定，下面两个字段只是占位：
+cases: 4        # 由提交者覆盖（4=冒烟；填空集=全量一遍）
+max_steps: 2   # 由提交者覆盖
+
+# smoke = 少量 case；epoch = 按 cases 覆盖数据集一遍（cases 空 = 全量 100 cases）。
+plan_scope: smoke
+# 每步消费的不同 case 数；0 = smoke 时按 cases/max_steps 均分、epoch 时用 4。
+cases_per_step: 0
+cases_file: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+
+# --- GRPO / rollout ---
+group_size: 4          # 每个 case 采样几条 plan
+imgs_per_plan: 2       # 每条 plan 渲染几张图
+lr: 1.0e-6
+clip: 0.2              # PPO epsilon（传给 run_debug.py 的 --eps）
+temperature: 1.0
+top_p: 0.95
+save_every: 5          # 每 N 步额外拷一份 adapter_stepNNN/
+seed: 20261123         # 第 i 步用 seed+i，保证可复现
+kl_coef: 0.0
+max_new_tokens: 1024
+
+# --- 并行度 / 卡布局 ---
+policy_batch: 4
+case_batch: 2
+flux_replicas: auto    # auto = 每张 flux 卡一个 replica
+policy_logprob_batch: 1
+policy_logprob_chunk: 0
+gpu_plan: "0:policy,1-7:flux"
+flux_model: flux-3-klein
+flux_steps: 16
+
+# --- 输出 ---
+out_root: outputs/rl   # 共享盘；每个 run 一个目录，train_state.json 可续训
+run_name: ""           # 空 = grpo_train_<UTC 时间戳>
+python: ""             # 空 = $PYTHON_BIN / $PY / 当前解释器

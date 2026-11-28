@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>ImageAdsAgent · 图文广告生成与评测平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f0f2f5; color: #1f2329; }
+  header { background: #fff; padding: 10px 16px 0; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  h1 { font-size: 16px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+  h1 a { font-size: 12px; font-weight: normal; color: #3370ff; text-decoration: none; }
+  .nav { display: flex; gap: 4px; margin-bottom: 4px; }
+  .nav a { padding: 7px 16px; text-decoration: none; color: #646a73; border-radius: 6px 6px 0 0; }
+  .nav a.active { background: #f0f2f5; color: #1f2329; font-weight: 600; }
+
+  /* ---- 工具条 ---- */
+  .toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 0 8px; flex-wrap: wrap; }
+  .toolbar input[type=search] { flex: 0 0 220px; padding: 5px 10px; border: 1px solid #d5d8dd; border-radius: 6px; font-size: 12px; }
+  .toolbar .spacer { flex: 1; }
+  .btn { padding: 4px 10px; border: 1px solid #d5d8dd; background: #fff; border-radius: 6px; font-size: 12px; color: #41464d; cursor: pointer; }
+  .btn:hover { border-color: #3370ff; color: #3370ff; }
+  .btn.on { background: #3370ff; border-color: #3370ff; color: #fff; }
+  .btn.ghost { border-style: dashed; }
+
+  /* ---- 分组 ---- */
+  .groups { padding: 0 0 4px; max-height: 32vh; overflow: auto; }
+  .group { border-top: 1px solid #eef0f3; padding: 6px 0 8px; }
+  .group.collapsed { padding: 3px 0; }
+  .group:first-child { border-top: none; }
+  .group.dropzone { background: #f0f6ff; }
+  .ghead { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #41464d; margin-bottom: 5px; justify-content: flex-start; }
+  .group.collapsed .ghead { margin-bottom: 0; }
+  .ghead .gname { font-size: 14px; font-weight: 700; color: #1f2329; }
+  .ghead .gcount { color: #8f959e; font-size: 12px; }
+  .ghead .gempty { color: #b0b5bd; font-weight: normal; }
+  .ghead .gbtn { font-size: 12px; color: #8f959e; cursor: pointer; border: none; background: none; padding: 0 4px; }
+  .ghead .gbtn.right { margin-left: auto; font-size: 11px; }
+  .ghead .gbtn:hover { color: #3370ff; }
+
+  /* ---- 同类目的家族分组 ---- */
+  .fam { margin: 2px 0 6px; }
+  .fname { font-size: 11px; color: #8f959e; margin: 2px 0 3px; display: flex; gap: 6px; align-items: baseline; }
+  .fname span { color: #c9cdd4; }
+  /* ---- tab chip：多行 ---- */
+  .tabs { display: flex; flex-wrap: wrap; gap: 4px; align-items: flex-start; min-height: 26px; }
+  .tab { display: flex; align-items: flex-start; gap: 5px; max-width: 250px; padding: 5px 8px 5px 9px;
+         border: 1px solid #e5e6eb; border-radius: 6px; background: #fafbfc; cursor: grab; color: #41464d; }
+  .tab:hover { border-color: #b8c4dd; }
+  .tab.active { background: #e8f0ff; border-color: #3370ff; color: #1f2329; font-weight: 600; }
+  .tab.dragging { opacity: .35; }
+  .tab .dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; background: #c9cdd4; }
+  .tab .dot.run { background: #0d9a55; animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .35 } }
+  .tab .label { flex: 1 1 auto; min-width: 0; white-space: normal; word-break: break-word; line-height: 1.28; font-size: 12px; }
+  .tab .label .sub { display: block; color: #8f959e; font-size: 10px; font-weight: normal; margin-top: 1px; }
+  .tab .st { display: inline-block; padding: 0 5px; border-radius: 8px; font-size: 10px; font-weight: 500; margin-left: 4px; }
+  .tab .st.run { background: #e8f7ee; color: #0d9a55; }
+  .tab .st.done { background: #f2f3f5; color: #86909c; }
+  .tab .acts { display: flex; gap: 2px; flex: 0 0 auto; }
+  .tab .acts button { border: none; background: none; cursor: pointer; padding: 0 2px; font-size: 11px; line-height: 1; color: #b0b5bd; }
+  .tab .acts button:hover { color: #3370ff; }
+  .tab .acts button.on { color: #ff7d00; }
+  .tab.pinned { box-shadow: inset 0 0 0 1px #ffd8a8; }
+
+  /* ---- 收藏夹 ---- */
+  .drawer { display: none; background: #fff; border-top: 1px solid #eef0f3; padding: 8px 16px 10px; }
+  .drawer.open { display: block; }
+  .drawer .dtitle { font-size: 12px; color: #646a73; margin-bottom: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px dashed #d5d8dd;
+          border-radius: 6px; background: #fafbfc; font-size: 11px; color: #646a73; max-width: 260px; }
+  .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip button { border: none; background: none; cursor: pointer; color: #3370ff; font-size: 11px; padding: 0; }
+
+  main { padding: 12px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: #fff; border-radius: 8px; padding: 12px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .card h2 { font-size: 13px; margin: 0 0 8px; color: #1f2329; display: flex; justify-content: space-between; align-items: baseline; }
+  .card h2 span { font-weight: normal; color: #8f959e; font-size: 11px; }
+  .purpose { background: #fff8e8; border-left: 3px solid #ff7d00; border-radius: 4px; padding: 8px 10px; font-size: 12px; color: #41464d; margin-bottom: 10px; line-height: 1.6; }
+  .purpose b { color: #d25f00; }
+  .purpose ul { margin: 2px 0 0; padding-left: 16px; }
+  .runbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid #eef0f3; }
+  .runbar .rtitle { font-size: 18px; font-weight: 700; color: #1f2329; letter-spacing: -.2px; }
+  .runbar .rst { padding: 2px 9px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+  .runbar .rst.run { background: #e8f7ee; color: #0d9a55; }
+  .runbar .rst.done { background: #f2f3f5; color: #646a73; }
+  .runbar .rmeta { color: #646a73; font-size: 12px; }
+  .runbar .spacer { flex: 1; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  .stat { background: #f7f8fa; border-radius: 6px; padding: 8px 10px; }
+  .stat .k { color: #646a73; font-size: 11px; }
+  .stat .v { font-size: 18px; font-weight: 600; }
+  .stat .v.good { color: #0d9a55; }
+  .stat .v.warn { color: #d4380d; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 980px) { .grid2 { grid-template-columns: 1fr; } }
+  table.kv { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.kv td { padding: 3px 8px; border-bottom: 1px solid #f2f3f5; vertical-align: top; }
+  table.kv td:first-child { color: #646a73; width: 180px; white-space: nowrap; }
+  table.hset { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: auto; }
+  table.hset th { text-align: left; padding: 6px 10px; background: #f7f8fa; color: #646a73; font-weight: 600; border-bottom: 1px solid #e5e6eb; white-space: nowrap; }
+  table.hset td { padding: 8px 10px; border-bottom: 1px solid #f2f3f5; vertical-align: top; color: #1f2329; }
+  table.hset ul { margin: 0; padding-left: 14px; line-height: 1.55; }
+  table.hset li { margin: 0; }
+  canvas { width: 100%; height: 220px; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 11px; color: #646a73; margin-top: 4px; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 4px; }
+  .empty { color: #8f959e; padding: 24px; text-align: center; }
+  .note { color: #8f959e; font-size: 11px; margin-top: 6px; }
+  .ctip { position: fixed; z-index: 50; pointer-events: none; display: none; background: rgba(31,35,41,.92); color: #fff;
+          padding: 6px 10px; border-radius: 6px; font-size: 11px; line-height: 1.5; box-shadow: 0 4px 12px rgba(0,0,0,.18); white-space: nowrap; }
+  .ctip .hd { font-weight: 600; margin-bottom: 2px; border-bottom: 1px solid rgba(255,255,255,.15); padding-bottom: 2px; }
+  .ctip .row { display: flex; align-items: center; gap: 6px; }
+  .ctip .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ImageAdsAgent · 图文广告生成与评测平台</h1>
+  <nav class="nav"><a href="/">Dataset</a><a href="/experiments" class="active">实验</a><a href="/train">训练指标</a></nav>
+  <div class="toolbar">
+    <input type="search" id="q" placeholder="过滤实验名 / 目的…">
+    <button class="btn" id="btnFav">收藏夹 (<span id="favN">0</span>)</button>
+    <button class="btn" id="btnAll">全部展开</button>
+    <button class="btn ghost" id="btnReset">重置布局</button>
+    <span class="spacer"></span>
+    <span class="note" id="hint"></span>
+  </div>
+  <div class="groups" id="groups"></div>
+  <div class="drawer" id="favDrawer">
+    <div class="dtitle">收藏夹（已收起的实验，点「弹出」放回前台）</div>
+    <div class="chips" id="favList"></div>
+  </div>
+</header>
+<main>
+  <div class="card">
+    <div class="runbar">
+      <span class="rtitle" id="expTitle">—</span>
+      <span class="rst done" id="expStatus">—</span>
+      <span class="rmeta" id="runMeta"></span>
+      <span class="spacer"></span>
+      <span class="note" id="refreshHint">每 10 秒自动刷新</span>
+    </div>
+    <h2>实验目的</h2>
+    <div class="purpose" id="purpose"></div>
+    <h2>训练设置与关键指标</h2>
+    <div id="settings"></div>
+  </div>
+  <div class="grid2">
+    <div class="card"><h2 id="t-c1">Loss（batch / train）</h2><canvas id="c-loss"></canvas>
+      <div class="legend" id="l-c1"><span><i style="background:#3370ff"></i>batch loss</span><span><i style="background:#ff7d00"></i>train loss（评估点）</span></div></div>
+    <div class="card"><h2 id="t-c2">Loss（train vs val）</h2><canvas id="c-loss2"></canvas>
+      <div class="legend" id="l-c2"><span><i style="background:#3370ff"></i>train</span><span><i style="background:#f53f3f"></i>val</span></div></div>
+    <div class="card"><h2 id="t-c3">AUC（train vs val）</h2><canvas id="c-auc"></canvas>
+      <div class="legend" id="l-c3"><span><i style="background:#3370ff"></i>train AUC</span><span><i style="background:#f53f3f"></i>val AUC</span><span><i style="background:#c9cdd4;border-top:1px dashed #86909c"></i>可用门槛 0.65</span></div></div>
+    <div class="card"><h2 id="t-c4">学习率</h2><canvas id="c-lr"></canvas>
+      <div class="legend" id="l-c4"><span><i style="background:#722ed1"></i>lr</span></div></div>
+  </div>
+  <div class="note" id="srcNote">数据来源：outputs/&lt;run&gt;/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。</div>
+</main>
+<div class="ctip" id="chartTip"></div>
+<script>
+const S = { runs: [], current: null, detail: null, timer: null, q: '' };
+const COLORS = { blue: '#3370ff', orange: '#ff7d00', red: '#f53f3f', purple: '#722ed1', gray: '#86909c' };
+const LS_KEY = 'experiments.ui.v2';
+
+/* ---------------- 分组与实验目的 ---------------- */
+const GROUPS = [
+  { key: 'running',   name: '正在进行中',           desc: '当前正在训练或评测中的实验' },
+  { key: 'ctr',       name: 'CTR Model 实验',      desc: 'reward 主排序模型：按后验点击训练的多模态打分塔' },
+  { key: 'relevance', name: 'Relevance Model 实验', desc: '相关性判定（Qwen3-VL 零训练 + prompt 版本化）' },
+  { key: 'badcase',   name: 'Badcase 实验',         desc: '过审 / 缺陷码判定（audit-rm）' },
+  { key: 'rl',        name: 'RL 训练实验',          desc: 'planner Agent 的 GRPO 训练' },
+];
+
+// 名字 → 分组；RL / relevance / badcase 的产物接进来后会自动落位
+function baseName(name) { return String(name || '').replace(/^\d{8}_\d{6}_/, ''); }
+
+function groupOf(name) {
+  const obj = S.runs.find(x => x.name === name);
+  if (obj && !obj.done) return 'running';
+  if (obj && obj.is_rl) return 'rl';
+  const n = baseName(name).toLowerCase();
+  if (/(^|[_\-])(rl|grpo|ppo|planctr|planrm|imgctr|img8|auto_e)([_\-]|$)/.test(n)) return 'rl';
+  if (/(^|[_\-])(rel|relevance)([_\-]|$)/.test(n)) return 'relevance';
+  if (/(^|[_\-])(badcase|audit|pass)([_\-]|$)/.test(n)) return 'badcase';
+  return 'ctr';
+}
+
+// 实验族 → 目的（先按族给通用目的，再按设置补细节）
+const PURPOSE_RULES = [
+  [/^full_v1/,            '基线：全特征端到端训练（不冻结编码器），先确认 reward 模型在同广告内 pairwise 排序上能到多少 val AUC，作为后面所有改动的参照线。'],
+  [/^ablate_/,            '消融：分别去掉视觉 / 结构 / 文本一路输入，验证每一路对 val AUC 的实际贡献，判断信号主要来自哪里、哪一路可以砍掉。'],
+  [/^diag_/,              '诊断：对比时间切分 / 随机切分 / 同 campaign 切分下的指标差异，验证现有评估是否存在时间泄漏、AUC 是否被高估。'],
+  [/^e\d[a-z]?_/,         '单点改进：在基线上只改一个变量（编码器、pooling、文案布局、loss 形式、adapter 等），验证这个改动本身是否带来可复现的增益。'],
+  [/^combo_/,             '组合验证：把单点实验里胜出的改动叠加，验证增益能否累加、还是相互抵消，决定最终上线的结构。'],
+  [/^big\d*_/,            '规模化：加大数据量与模型 / 特征规模，验证 AUC 是否随规模继续上涨、以及 train-val 差距是否同步扩大（过拟合风险）。'],
+];
+
+const FAMILY_ORDER = [
+  [/^full_v1/, '基线'], [/^ablate_/, '消融'], [/^diag_/, '诊断'],
+  [/^e\d[a-z]?_/, '单点改进'], [/^combo_/, '组合'], [/^big\d*_/, '规模化'],
+];
+
+const DISPLAY_NAMES = {
+  planctr_1x8_4dp_val_20261128: '20261128_plan-ctr-grpo_8gpu-4dp-refkl0.04-val100',
+  planctr_1x8_4dp_20261128:     '20261128_plan-ctr-grpo_8gpu-4dp-refkl0.04',
+  auto_e5_refkl004_guard_300s:  '20261127_plan-ctr-grpo_refkl0.04-guard-lr1e-5',
+  auto_e4_refkl004_lr1e5:       '20261127_plan-ctr-grpo_refkl0.04-noguard-lr1e-5',
+  planrm_overnight_20261126:    '20261126_plan-ctr-grpo_overnight-lr3e-6-guard',
+  auto_e3b_lr3e6_guard:         '20261126_plan-ctr-grpo_lr3e-6-guard-resume',
+  auto_e3_lr3e6_guard:          '20261126_plan-ctr-grpo_lr3e-6-guard',
+  auto_e2_guard:                '20261126_plan-ctr-grpo_lr1e-5-guard',
+  auto_e1_lr3e6:                '20261126_plan-ctr-grpo_lr3e-6-noguard',
+  planrm_guard_base_20261126:   '20261126_plan-ctr-grpo_baseline-lr1e-5-noguard',
+  img8cap_20261125:             '20261125_img-ctr-grpo_8gpu-100case',
+  grpo_rl_32gpu_v5_20261124:    '20261124_img-ctr-grpo_32gpu-v5',
+  grpo_rl_32gpu_v2_20261124:    '20261124_img-ctr-grpo_32gpu-v2',
+  grpo_rl_epoch2_20261123:      '20261123_img-ctr-grpo_8gpu-epoch2',
+};
+
+function displayNameOf(name, runObj) {
+  if (DISPLAY_NAMES[name]) return DISPLAY_NAMES[name];
+  const r = runObj || S.runs.find(x => x.name === name);
+  const mDate = String(name || '').match(/(202\d{5})/);
+  const dt = mDate ? mDate[1] : (r && r.mtime ? new Date(r.mtime * 1000).toISOString().slice(0, 10).replace(/-/g, '') : '20261125');
+  if (r && r.is_rl) {
+    const isImg = /img/i.test(name);
+    const kind = isImg ? 'img-ctr-grpo' : 'plan-ctr-grpo';
+    const setting = String(name || '').replace(/^auto_/, '').replace(/_?202\d{5}/g, '').replace(/^_+|_+$/g, '').replace(/_/g, '-') || 'run';
+    return `${dt}_${kind}_${setting}`;
+  }
+  const clean = baseName(name).replace(/^plan_/, '').replace(/_/g, '-');
+  const kind = /plan_/i.test(baseName(name)) ? 'plan-ctr-rm' : 'img-ctr-rm';
+  return `${dt}_${kind}_${clean}`;
+}
+
+function familyOf(name) {
+  if (UI.familyOverride[name]) return UI.familyOverride[name];
+  const r = S.runs.find(x => x.name === name);
+  if (r && r.is_rl) return 'RL 实验（按时间新→旧）';
+  const b = baseName(name);
+  for (const [re, label] of FAMILY_ORDER) if (re.test(b)) return label;
+  return '其他';
+}
+
+const RL_PURPOSES = {
+  planctr_1x8_4dp_val_20261128: {
+    prev: 'E5（单机 2 卡训练+6 卡 pad）虽通过 150 步门禁，但未接入独立验证集、无法判断 reward 是否过拟合训练集；且 6 张卡在空转，1 epoch 需 104h。',
+    change: '将 8 卡拆为 4×2 同步数据并行（FedAvg，零空闲卡），间隔 100 端口解决同机 vLLM 冲突，开启 RL_REF_KL=1 (KL=0.04, LR=1e-5, 关护栏)，并接入 100 条独立验证集（step 0 及每 20 步评测）。',
+    goal: '4 倍提速跑完整 epoch（~26h），实时对比 Train vs Val 100-case 的 reward / KL / 中文占比，验证是否真正学到泛化提升且无过拟合。',
+  },
+  planctr_1x8_4dp_20261128: {
+    prev: '单机 8 卡仅用 2 卡跑 plan-ctr、6 卡空转，吞吐只有 1/4。',
+    change: '新增 RL_NODE_ID 支持单机 4×2 FedAvg 数据并行，关闭 idle-pad 释放全卡；本轮因 4 路 vLLM 连续端口冲突回退 HF，已由 val 版本修复。',
+    goal: '验证单机 8 卡满载 4×2 同步训练通路。',
+  },
+  auto_e5_refkl004_guard_300s: {
+    prev: 'E4（Ref-KL 0.04, 无护栏）受限于首次冷启+eager 模式 3h 超时，只跑到 99 步（差 1 步凑满 2 个窗口）。',
+    change: '热缓存启用 vLLM CUDA graphs（28.5s/步），保持 RL_REF_KL=1、KL=0.04、LR=1e-5 并开启内容护栏，目标长跑 300 步。',
+    goal: '跨过历史 150 步崩溃悬崖并首次通过 autoresearch_metric 门禁（实测 153 步 VERDICT=PASS，cjk_min=0.850）。',
+  },
+  auto_e4_refkl004_lr1e5: {
+    prev: '历史所有 run（含 Baseline/E1/E2/过夜）在 grpo.py 中误用 old_lp 计算 KL，导致实际 KL≈0、lora_norm 单调漂移并在 150 步后中文归零。',
+    change: '在 policy.py/grpo.py 新增 RL_REF_KL=1，通过 disable_adapter() 对冻结基座模型计算真实 KL（KL_COEF=0.04），关闭内容护栏做单变量对照。',
+    goal: '验证真实基座 KL 能否在 LR=1e-5 下直接压住 lora_norm 漂移（99 步 Δ=+0.014，reward_med -0.894→-0.710）。',
+  },
+  planrm_overnight_20261126: {
+    prev: 'E3b（LR=3e-6 + 护栏）跑满 160 步未崩，需要验证继续训练更长步数是否依然稳定。',
+    change: '从 E3b adapter_step159 续跑 300 步（旧版假 KL 0.02 + 内容护栏）。',
+    goal: '长程压力测试（实测第 150 步后复现中文归零，证明降 lr 只推迟崩溃而非根治）。',
+  },
+  auto_e2_guard: {
+    prev: 'Baseline 在 LR=1e-5 下第 150 步后语言退化为纯英文。',
+    change: '开启内容护栏（PLAN_CONTENT_GUARD=1，cjk_min=0.5 扣分），保持 LR=1e-5 与旧版 KL=0.02。',
+    goal: '验证纯负向语言惩罚能否锁住中文（语言守住 0.865，但 token 仍缩至 138、reward 走低）。',
+  },
+  auto_e1_lr3e6: {
+    prev: 'Baseline 在 LR=1e-5 下 150 步后崩溃。',
+    change: '仅将学习率从 1e-5 降至 3e-6，其余同基线。',
+    goal: '验证降低学习率能否在 160 步门禁内延缓策略漂移。',
+  },
+  planrm_guard_base_20261126: {
+    prev: '早期运行无 fail_reward=-10 约束导致“输出空 JSON”奖励漏洞。',
+    change: '修复 fail_reward=-10 后从零重跑基线（LR=1e-5, 旧版 KL=0.02, 无护栏）。',
+    goal: '建立干净基线（暴露出第 150 步后中文占比 0.89→0.00 的内容漂移型崩溃）。',
+  },
+};
+
+function purposeHtmlOf(run) {
+  const info = RL_PURPOSES[run.name || ''];
+  if (info) {
+    return `<ul>
+      <li><b>针对上轮问题：</b>${esc(info.prev)}</li>
+      <li><b>本次核心改动：</b>${esc(info.change)}</li>
+      <li><b>预期验证目标：</b>${esc(info.goal)}</li>
+    </ul>`;
+  }
+  return `<b>目的：</b>${esc(purposeOf(run))}`;
+}
+
+function purposeOf(run) {
+  const info = RL_PURPOSES[run.name || ''];
+  if (info) return `${info.prev} → ${info.change}`;
+  const name = baseName(run.name || '');
+  for (const [re, text] of PURPOSE_RULES) if (re.test(name)) return text;
+  const s = run.settings || {};
+  if (s.loss_type === 'listwise') return '验证 listwise 排序损失是否优于 pairwise，看同广告内多样本的相对顺序能否学得更准。';
+  return '探索性实验：记录该配置下的核心指标与训练稳定性，作为后续改动的对照。';
+}
+
+/* ---------------- 布局状态（置顶 / 收起 / 拖拽 / 分组） ---------------- */
+const UI = { pinned: [], collapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {}, favOpen: false };
+
+function loadUI() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
+    Object.assign(UI, { pinned: [], collapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {} }, raw);
+  } catch (e) { /* 忽略坏数据 */ }
+}
+function saveUI() { try { localStorage.setItem(LS_KEY, JSON.stringify(UI)); } catch (e) {} }
+
+function runGroup(name) { return UI.groupOverride[name] || groupOf(name); }
+
+function orderedNames() {
+  const known = new Set(S.runs.map(r => r.name));
+  const ord = UI.order.filter(n => known.has(n));
+  // 新实验插到最左边（按 S.runs 的 mtime 降序排列）
+  const fresh = S.runs.map(r => r.name).filter(n => !ord.includes(n));
+  return fresh.concat(ord);
+}
+
+function visibleIn(groupKey, filterFn) {
+  const ord = orderedNames();
+  const pinned = UI.pinned.filter(n => !UI.collapsed.includes(n) && runGroup(n) === groupKey);
+  const rest = ord.filter(n => !UI.collapsed.includes(n) && !UI.pinned.includes(n) && runGroup(n) === groupKey);
+  const byOrder = (a, b) => ord.indexOf(a) - ord.indexOf(b);
+  const list = pinned.concat(rest.sort(byOrder));
+  return filterFn ? list.filter(filterFn) : list;
+}
+
+/* ---------------- 渲染：分组 + tab ---------------- */
+function el(id) { return document.getElementById(id); }
+function fmt(v, d = 3) { return (v === null || v === undefined || Number.isNaN(v)) ? '—' : Number(v).toFixed(d); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function matchFilter(r) {
+  if (!S.q) return true;
+  const hay = (r.name + ' ' + displayNameOf(r.name, r) + ' ' + purposeOf(r) + ' ' + ((r.settings || {}).run_name || '')).toLowerCase();
+  return hay.includes(S.q.toLowerCase());
+}
+
+function renderAll() {
+  const box = el('groups');
+  const byName = Object.fromEntries(S.runs.map(r => [r.name, r]));
+  let html = '';
+  for (const g of GROUPS) {
+    const names = visibleIn(g.key, n => byName[n] && matchFilter(byName[n]));
+    const total = orderedNames().filter(n => runGroup(n) === g.key && !UI.collapsed.includes(n)).length;
+    const open = UI.groupOpen[g.key] !== false;
+    html += `<section class="group ${open ? '' : 'collapsed'}" data-group="${g.key}">
+      <div class="ghead">
+        <button class="gbtn" data-gtoggle="${g.key}">${open ? '▾' : '▸'}</button>
+        <span class="gname">${esc(g.name)}</span>
+        <span class="gcount">${total}</span>
+        ${total ? '' : `<span class="gempty">暂无实验 · ${esc(g.desc)}</span>`}
+        ${total ? `<button class="gbtn right" data-gcollapse="${g.key}">收起本组</button>` : ''}
+      </div>
+      <div class="famwrap" ${open ? '' : 'style="display:none"'}>
+        ${familyBlocks(names, byName, g.key)}
+      </div>
+    </section>`;
+  }
+  box.innerHTML = html;
+  bindTabs();
+  renderFav();
+  el('favN').textContent = UI.collapsed.length;
+}
+
+function familyBlocks(names, byName, groupKey) {
+  const order = ['RL 实验（按时间新→旧）', '基线', '消融', '诊断', '单点改进', '组合', '规模化', '其他'];
+  const buckets = new Map(order.map(k => [k, []]));
+  for (const n of names) {
+    const f = familyOf(n);
+    if (!buckets.has(f)) buckets.set(f, []);
+    buckets.get(f).push(n);
+  }
+  let html = '';
+  for (const [label, list] of buckets) {
+    if (!list.length) continue;
+    html += `<div class="fam">
+      <div class="fname">${esc(label)}<span>${list.length}</span></div>
+      <div class="tabs" data-dropgroup="${groupKey}" data-fam="${esc(label)}">${list.map(n => tabHtml(byName[n])).join('')}</div>
+    </div>`;
+  }
+  return html || '<div class="note" style="padding:6px 0">没有匹配的实验</div>';
+}
+
+function nameHtml(name) {
+  const n = String(name || '');
+  const m = n.match(/^(\d{8}_\d{6}_)([\s\S]+)$/);
+  const safe = m ? esc(m[1]) + '<wbr/>' + esc(m[2]) : esc(n);
+  return safe.replace(/_/g, '_<wbr/>');
+}
+
+function tabHtml(r) {
+  const running = !r.done;
+  const pinned = UI.pinned.includes(r.name);
+  const dname = displayNameOf(r.name, r);
+  const fam = familyOf(r.name);
+  const stHtml = running
+    ? '<span class="st run">正在进行中</span>'
+    : '<span class="st done">已结束</span>';
+  return `<div class="tab ${r.name === S.current ? 'active' : ''} ${pinned ? 'pinned' : ''}"
+       draggable="true" data-run="${esc(r.name)}" title="${esc(r.name + ' · ' + purposeOf(r))}">
+    <span class="dot ${running ? 'run' : ''}"></span>
+    <span class="label">${nameHtml(dname)}<span class="sub">${esc(r.is_rl ? (r.points + ' steps') : fam)}${stHtml}</span></span>
+    <span class="acts">
+      <button data-pin="${esc(r.name)}" class="${pinned ? 'on' : ''}" title="${pinned ? '取消置顶' : '置顶'}">📌</button>
+      <button data-collapse="${esc(r.name)}" title="收起（放进收藏夹）">✕</button>
+    </span>
+  </div>`;
+}
+
+function renderFav() {
+  const byName = Object.fromEntries(S.runs.map(r => [r.name, r]));
+  const list = UI.collapsed.filter(n => byName[n]);
+  el('favList').innerHTML = list.length
+    ? list.map(n => `<span class="chip"><span title="${esc(n)}">${esc(displayNameOf(n, byName[n]))}</span><button data-pop="${esc(n)}">弹出</button></span>`).join('')
+    : '<span class="note">收藏夹是空的：用 tab 右上角的 ✕ 收起，实验会进到这里。</span>';
+  el('favDrawer').classList.toggle('open', UI.favOpen);
+}
+
+/* ---------------- 交互绑定 ---------------- */
+let dragName = null;
+
+function bindTabs() {
+  document.querySelectorAll('.tab').forEach(t => {
+    t.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      S.current = t.dataset.run; renderAll(); loadDetail();
+    };
+    t.addEventListener('dragstart', (e) => {
+      dragName = t.dataset.run; t.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', dragName); } catch (err) {}
+    });
+    t.addEventListener('dragend', () => {
+      dragName = null;
+      document.querySelectorAll('.tab').forEach(x => x.classList.remove('dragging'));
+      document.querySelectorAll('.group').forEach(x => x.classList.remove('dropzone'));
+    });
+  });
+
+  document.querySelectorAll('[data-pin]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const n = b.dataset.pin;
+    const i = UI.pinned.indexOf(n);
+    if (i >= 0) UI.pinned.splice(i, 1); else UI.pinned.push(n);
+    saveUI(); renderAll();
+  });
+
+  document.querySelectorAll('[data-collapse]').forEach(b => b.onclick = (e) => {
+    e.stopPropagation();
+    const n = b.dataset.collapse;
+    if (!UI.collapsed.includes(n)) UI.collapsed.push(n);
+    UI.pinned = UI.pinned.filter(x => x !== n);
+    saveUI(); renderAll();
+  });
+
+  document.querySelectorAll('[data-gtoggle]').forEach(b => b.onclick = () => {
+    const k = b.dataset.gtoggle; UI.groupOpen[k] = UI.groupOpen[k] === false; saveUI(); renderAll();
+  });
+
+  document.querySelectorAll('[data-gcollapse]').forEach(b => b.onclick = () => {
+    const k = b.dataset.gcollapse;
+    visibleIn(k).forEach(n => { if (!UI.collapsed.includes(n)) UI.collapsed.push(n); });
+    UI.pinned = UI.pinned.filter(n => runGroup(n) !== k);
+    saveUI(); renderAll();
+  });
+
+  // 拖拽落点：按组 + 位置重排
+  document.querySelectorAll('[data-dropgroup]').forEach(list => {
+    const gk = list.dataset.dropgroup;
+    list.addEventListener('dragover', (e) => { if (dragName) { e.preventDefault(); list.closest('.group').classList.add('dropzone'); } });
+    list.addEventListener('dragleave', () => list.closest('.group').classList.remove('dropzone'));
+    list.addEventListener('drop', (e) => {
+      e.preventDefault();
+      list.closest('.group').classList.remove('dropzone');
+      if (!dragName) return;
+      const target = e.target.closest('.tab');
+      UI.groupOverride[dragName] = gk;
+      if (list.dataset.fam) UI.familyOverride[dragName] = list.dataset.fam;
+      const ord = orderedNames().filter(n => n !== dragName);
+      let idx = ord.length;
+      if (target && target.dataset.run !== dragName) {
+        idx = ord.indexOf(target.dataset.run);
+        const rect = target.getBoundingClientRect();
+        if (e.clientX > rect.left + rect.width / 2) idx += 1;
+      }
+      ord.splice(idx, 0, dragName);
+      UI.order = ord;
+      saveUI(); renderAll();
+    });
+  });
+}
+
+/* ---------------- 数据加载 ---------------- */
+function isShortOrFailed(r) {
+  if (!r) return false;
+  if (r.is_rl) {
+    if (r.status === 'running') return false;
+    if ((r.points || 0) < 50) return true;
+    if (r.latest_parse_fail != null && r.latest_parse_fail >= 0.5) return true;
+    if (/smoke|check|test|regress|demo|override_bad|override_nofile/i.test(r.name)) return true;
+    return false;
+  }
+  if ((r.points || 0) < 5) return true;
+  if (/smoke|test|debug/i.test(r.name)) return true;
+  return false;
+}
+
+function aggregateByStep(recs) {
+  const byStep = new Map();
+  const keys = ['loss', 'mean_reward', 'kl', 'lr', 'lora_norm_after', 'parse_fail_rate', 'step_seconds', 'adv_spread', 'elapsed', 'cjk_ratio_mean', 'plan_tokens_mean', 'val_reward', 'val_score', 'val_parse_fail', 'val_cjk', 'val_tokens', 'val_kl'];
+  for (const r of recs) {
+    if (typeof r.step !== 'number') continue;
+    let bucket = byStep.get(r.step);
+    if (!bucket) { bucket = { step: r.step, _sums: {}, _cnts: {} }; byStep.set(r.step, bucket); }
+    for (const k of keys) {
+      const v = r[k];
+      if (typeof v === 'number' && isFinite(v)) {
+        bucket._sums[k] = (bucket._sums[k] || 0) + v;
+        bucket._cnts[k] = (bucket._cnts[k] || 0) + 1;
+      }
+    }
+  }
+  return Array.from(byStep.values())
+    .sort((a, b) => a.step - b.step)
+    .map(b => {
+      const out = { step: b.step };
+      for (const k of keys) if (b._cnts[k]) out[k] = b._sums[k] / b._cnts[k];
+      return out;
+    });
+}
+
+async function loadRuns() {
+  const [rExp, rTrain] = await Promise.all([
+    fetch('/api/experiments').then(x => x.json()).catch(() => ({ runs: [] })),
+    fetch('/api/train/runs').then(x => x.json()).catch(() => ({ runs: [] })),
+  ]);
+  const expRuns = rExp.runs || [];
+  const rlRuns = (rTrain.runs || []).map(r => ({
+    name: r.run,
+    mtime: r.mtime || 0,
+    points: r.steps || 0,
+    is_rl: true,
+    status: r.status,
+    rank_count: r.rank_count || 1,
+    latest_step: r.latest_step,
+    latest_reward: r.latest_reward,
+    latest_parse_fail: r.latest_parse_fail,
+    settings: { mode: 'GRPO RL', ranks: r.rank_count || 1 },
+    done: r.status === 'running' ? null : { steps: r.steps || 0, finished_at: r.updated || '—' },
+  }));
+  S.runs = [...rlRuns, ...expRuns].sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  if (!S.runs.length) { el('settings').innerHTML = '<div class="empty">还没有实验</div>'; return; }
+  // 自动将过短或失败的尝试收起进收藏夹，只保留长跑/成功/运行中的实验在前台
+  for (const r of S.runs) {
+    if (!UI.pinned.includes(r.name) && !UI.collapsed.includes(r.name) && isShortOrFailed(r)) {
+      UI.collapsed.push(r.name);
+    }
+  }
+  const activeRuns = S.runs.filter(r => !UI.collapsed.includes(r.name));
+  if (!S.current || !S.runs.find(x => x.name === S.current) || UI.collapsed.includes(S.current)) {
+    S.current = (activeRuns[0] || S.runs[0]).name;
+  }
+  renderAll();
+  await loadDetail();
+}
+
+async function loadDetail() {
+  const run = S.runs.find(r => r.name === S.current);
+  if (run && run.is_rl) {
+    const res = await fetch('/api/train/metrics?run=' + encodeURIComponent(S.current) + '&rank=mean&limit=2000').then(x => x.json());
+    const recs = aggregateByStep(res.records || []);
+    const d = { name: S.current, is_rl: true, run, metrics: recs };
+    S.detail = d;
+    renderPurpose(d);
+    renderRLSettings(d);
+    drawRLAll(recs);
+    schedule();
+    return;
+  }
+  const d = await fetch('/api/experiments/' + encodeURIComponent(S.current)).then(x => x.json());
+  S.detail = d;
+  renderPurpose(d);
+  renderSettings(d);
+  drawAll(d.metrics || []);
+  schedule();
+}
+
+function hSettingTable(cols) {
+  return '<div style="overflow-x:auto"><table class="hset"><thead><tr>'
+    + cols.map(([h]) => `<th>${esc(h)}</th>`).join('')
+    + '</tr></thead><tbody><tr>'
+    + cols.map(([, v]) => `<td>${v}</td>`).join('')
+    + '</tr></tbody></table></div>';
+}
+
+function gpuDescOf(name, r) {
+  const rk = r.rank_count || 1;
+  if (/32gpu/i.test(name)) return '<b>32 卡</b>（4 节点 × 8 卡）';
+  if (/16gpu/i.test(name)) return '<b>16 卡</b>（2 节点 × 8 卡）';
+  if (/2x4/i.test(name)) return '<b>8 卡</b>（4 节点 × 2 卡）';
+  if (/4dp/i.test(name)) return `<b>8 卡</b>（单机 <b>${rk}×2</b> 数据并行，零空闲卡）`;
+  if (/8gpu|1node|overnight|auto_e|guard_base/i.test(name)) return '<b>8 卡</b>（单机 2 卡训练 + 6 卡 pad）';
+  return `<b>${rk > 1 ? rk * 2 : 1} 卡</b>（${rk} rank）`;
+}
+
+function rlConfigListHtml(name, last) {
+  const kl = /refkl004|refkl0\.04/i.test(name) ? '<b>0.04</b>（冻结基座 <b>Ref-KL</b>）' : '0.02（旧版采样器 KL）';
+  const guard = /noguard/i.test(name) ? '关' : (/guard/i.test(name) ? '开（CJK 下限 0.5）' : '关');
+  const val = /val/i.test(name) ? '<b>100 条</b>独立验证集（每 <b>20 step</b> 评测）' : '无';
+  return `<ul>
+    <li><b>cases/step：</b><b>2</b>（每 rank）</li>
+    <li><b>group_size (G)：</b><b>16</b>（单 case 采样数）</li>
+    <li><b>每 step 样本：</b><b>32</b> 条/rank（总 <b>${/4dp/i.test(name) ? 128 : 32}</b> 条/step）</li>
+    <li><b>KL 系数：</b>${kl}</li>
+    <li><b>内容护栏：</b>${guard} · <b>验证集：</b>${val}</li>
+    <li><b>同步频率：</b>每 <b>20</b> step FedAvg · <b>progress：</b>step <b>${last.step ?? '—'}</b></li>
+  </ul>`;
+}
+
+function renderRLSettings(d) {
+  const r = d.run || {};
+  const recs = d.metrics || [];
+  const last = recs[recs.length - 1] || {};
+  const lastVal = [...recs].reverse().find(x => x.val_reward != null) || {};
+  const valRecs = recs.filter(x => x.val_reward != null);
+  const bestPool = valRecs.length ? valRecs : recs;
+  const best = bestPool.reduce((a, x) => {
+    const av = valRecs.length ? a.val_reward : a.mean_reward;
+    const xv = valRecs.length ? x.val_reward : x.mean_reward;
+    return (xv ?? -1e9) > (av ?? -1e9) ? x : a;
+  }, {});
+  const dname = displayNameOf(d.name, r);
+  const cols = [
+    ['实验名', `<b>${esc(dname)}</b><ul><li><b>状态：</b>${r.status === 'running' ? '<b>正在进行中</b>' : '已结束'}</li><li><b>目录：</b><code>${esc(d.name)}</code></li></ul>`],
+    ['显卡配置', gpuDescOf(d.name, r)],
+    ['学习率 & 优化器', `<ul><li><b>lr：</b><b>${esc(last.lr != null ? String(last.lr) : '1e-5')}</b></li><li><b>优化器：</b><b>AdamW</b>（bf16 + LoRA r=16）</li></ul>`],
+    ['强化学习核心配置', rlConfigListHtml(d.name, last)],
+    ['Reward（Train / Real）', `<ul>
+      <li><b>train reward：</b><b>${fmt(last.mean_reward, 3)}</b></li>
+      <li><b>real / val reward：</b><b>${fmt(lastVal.val_reward, 3)}</b></li>
+    </ul>`],
+    ['Loss / KL / 中文占比', `<ul>
+      <li><b>loss：</b><b>${fmt(last.loss, 5)}</b></li>
+      <li><b>train / val KL：</b><b>${fmt(last.kl, 4)}</b> / <b>${fmt(lastVal.val_kl, 4)}</b></li>
+      <li><b>train / val 中文：</b>${fmt(last.cjk_ratio_mean, 3)} / <b>${fmt(lastVal.val_cjk, 3)}</b></li>
+      <li><b>val parse_fail：</b><b>${fmt(lastVal.val_parse_fail, 3)}</b></li>
+    </ul>`],
+    ['Best & 进度', `<ul>
+      <li><b>best step：</b><b>${best.step ?? '—'}</b>（${valRecs.length ? 'val' : 'train'} reward <b>${fmt(valRecs.length ? best.val_reward : best.mean_reward, 3)}</b>）</li>
+      <li><b>当前 step：</b><b>${last.step ?? r.latest_step ?? '—'}</b> · <b>单步：</b>${fmt(last.step_seconds, 1)}s</li>
+    </ul>`],
+  ];
+  el('settings').innerHTML = hSettingTable(cols);
+  el('runMeta').textContent = r.status === 'running'
+    ? `正在进行中 · ${r.rank_count || 1} ranks · step ${last.step ?? r.latest_step ?? '—'}`
+    : `已结束 · ${r.points ?? recs.length} steps`;
+}
+
+function renderRLStats() {}
+
+function fmtDur(sec) {
+  if (sec == null || !isFinite(sec)) return '';
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60), s = sec % 60;
+  if (m < 60) return s ? `${m}m${s}s` : `${m}m`;
+  const h = Math.floor(m / 60), rm = m % 60;
+  return rm ? `${h}h${rm}m` : `${h}h`;
+}
+
+function buildTimeMap(metrics) {
+  const mp = new Map();
+  for (const m of metrics) {
+    if (typeof m.step !== 'number') continue;
+    const t = m.elapsed ?? m.elapsed_s;
+    if (typeof t === 'number' && isFinite(t)) mp.set(m.step, t);
+  }
+  return mp;
+}
+
+function drawRLAll(metrics) {
+  el('t-c1').textContent = 'Loss（Train，横轴 step）';
+  el('l-c1').innerHTML = '<span><i style="background:#3370ff"></i>train loss</span>';
+  el('t-c2').textContent = 'Reward（Train vs Val 100-case）';
+  el('l-c2').innerHTML = '<span><i style="background:#3370ff"></i>train reward</span><span><i style="background:#f53f3f"></i>val reward (100 cases)</span>';
+  el('t-c3').textContent = 'KL 散度（Train vs Val）';
+  el('l-c3').innerHTML = '<span><i style="background:#3370ff"></i>train KL</span><span><i style="background:#f53f3f"></i>val KL</span>';
+  el('t-c4').textContent = 'Learning Rate（横轴 step）';
+  el('l-c4').innerHTML = '<span><i style="background:#722ed1"></i>lr</span>';
+  el('srcNote').textContent = '数据来源：outputs/rl/<run>/rank*/step_metrics.jsonl（按 step 聚合多 rank 均值；val 为 100 条独立验证集定期评测）。';
+
+  const timeByStep = buildTimeMap(metrics);
+  const valPts = metrics.filter(m => m.val_reward != null);
+  drawChart(el('c-loss'), [
+    { name: 'train loss', color: COLORS.blue, pts: metrics.map(m => [m.step, m.loss]) },
+  ], { yFmt: v => fmt(v, 4), timeByStep });
+  drawChart(el('c-loss2'), [
+    { name: 'train reward', color: COLORS.blue, pts: metrics.map(m => [m.step, m.mean_reward]) },
+    { name: 'val reward', color: COLORS.red, pts: valPts.map(m => [m.step, m.val_reward]) },
+  ], { yFmt: v => fmt(v, 2), timeByStep });
+  drawChart(el('c-auc'), [
+    { name: 'train KL', color: COLORS.blue, pts: metrics.map(m => [m.step, m.kl]) },
+    { name: 'val KL', color: COLORS.red, pts: valPts.map(m => [m.step, m.val_kl]) },
+  ], { yFmt: v => fmt(v, 4), timeByStep });
+  drawChart(el('c-lr'), [
+    { name: 'lr', color: COLORS.purple, pts: metrics.map(m => [m.step, m.lr]) },
+  ], { yFmt: v => Number(v).toExponential(1), timeByStep });
+}
+
+function renderPurpose(d) {
+  const run = S.runs.find(r => r.name === d.name) || {};
+  const running = !run.done;
+  el('expTitle').textContent = displayNameOf(d.name, run);
+  const st = el('expStatus');
+  st.textContent = running ? '正在进行中' : '已结束';
+  st.className = 'rst ' + (running ? 'run' : 'done');
+  el('purpose').innerHTML = purposeHtmlOf(run);
+}
+
+function renderSettings(d) {
+  const s = d.settings || {};
+  const m = d.metrics || [];
+  const last = m[m.length - 1] || {};
+  const best = m.reduce((a, x) => (x.val_auc ?? -1) > (a.val_auc ?? -1) ? x : a, {});
+  const gap = (last.train_auc != null && last.val_auc != null) ? last.train_auc - last.val_auc : null;
+  const run = S.runs.find(r => r.name === d.name) || {};
+  const dname = displayNameOf(d.name, run);
+  const cols = [
+    ['实验名', `<b>${esc(dname)}</b><ul><li><b>状态：</b>${d.done ? `已结束（<b>${d.done.steps}</b> steps）` : '<b>正在进行中</b>'}</li><li><b>目录：</b><code>${esc(d.name)}</code></li></ul>`],
+    ['显卡配置', '<b>1 卡</b>（离线 RM 训练）'],
+    ['学习率 & 优化器', `<ul><li><b>lr：</b><b>${esc(s.lr ?? '—')}</b>（wd ${esc(s.weight_decay ?? '—')}）</li><li><b>优化器：</b><b>${esc(s.optimizer ?? 'AdamW')}</b></li></ul>`],
+    ['训练与数据配置', `<ul>
+      <li><b>batch / epochs：</b><b>${esc(s.batch ?? '—')}</b> / <b>${esc(s.epochs ?? '—')}</b></li>
+      <li><b>train / val pair：</b><b>${esc(s.train_pairs ?? '—')}</b> / <b>${esc(s.val_pairs ?? '—')}</b></li>
+      <li><b>loss：</b>${esc(s.loss ?? '—')} · <b>编码器：</b>${esc(s.vision_encoder ?? '—')}（${s.frozen_encoders ? '<b>冻结</b>' : '解冻'}）</li>
+    </ul>`],
+    ['AUC（Train / Val）', `<ul>
+      <li><b>train AUC：</b><b>${fmt(last.train_auc)}</b>（acc ${fmt(last.train_acc)}）</li>
+      <li><b>val AUC：</b><b>${fmt(last.val_auc)}</b>（acc ${fmt(last.val_acc)}）</li>
+      <li><b>AUC 差距：</b>${fmt(gap)} · <b>val loss：</b>${fmt(last.val_loss)}</li>
+    </ul>`],
+    ['Best & 进度', `<ul>
+      <li><b>best step / epoch：</b><b>${best.step ?? '—'}</b> / <b>${best.epoch ?? '—'}</b></li>
+      <li><b>best val AUC：</b><b>${fmt(best.val_auc)}</b></li>
+      <li><b>当前 step：</b><b>${last.step ?? '—'}</b></li>
+    </ul>`],
+  ];
+  el('settings').innerHTML = hSettingTable(cols);
+  el('runMeta').textContent = d.done ? `已结束 · ${d.done.steps} steps` : '正在进行中…';
+}
+
+function renderStats() {}
+
+function renderStats(d) {
+  const m = d.metrics || [];
+  const last = m[m.length - 1] || {};
+  const best = m.reduce((a, x) => (x.val_auc ?? -1) > (a.val_auc ?? -1) ? x : a, {});
+  const gap = (last.train_auc != null && last.val_auc != null) ? last.train_auc - last.val_auc : null;
+  const cls = v => v == null ? '' : (v >= 0.65 ? 'good' : 'warn');
+  el('stats').innerHTML = [
+    ['step', last.step ?? '—', ''],
+    ['train AUC', fmt(last.train_auc), cls(last.train_auc)],
+    ['val AUC', fmt(last.val_auc), cls(last.val_auc)],
+    ['best val AUC', fmt(best.val_auc), cls(best.val_auc)],
+    ['AUC 差距', fmt(gap), gap != null && gap > 0.15 ? 'warn' : ''],
+    ['train acc', fmt(last.train_acc), ''],
+    ['val acc', fmt(last.val_acc), ''],
+    ['val loss', fmt(last.val_loss), ''],
+  ].map(([k, v, c]) => `<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+}
+
+function drawAll(metrics) {
+  el('t-c1').textContent = 'Loss（batch / train）';
+  el('l-c1').innerHTML = '<span><i style="background:#3370ff"></i>batch loss</span><span><i style="background:#ff7d00"></i>train loss（评估点）</span>';
+  el('t-c2').textContent = 'Loss（train vs val）';
+  el('l-c2').innerHTML = '<span><i style="background:#3370ff"></i>train</span><span><i style="background:#f53f3f"></i>val</span>';
+  el('t-c3').textContent = 'AUC（train vs val）';
+  el('l-c3').innerHTML = '<span><i style="background:#3370ff"></i>train AUC</span><span><i style="background:#f53f3f"></i>val AUC</span><span><i style="background:#c9cdd4;border-top:1px dashed #86909c"></i>可用门槛 0.65</span>';
+  el('t-c4').textContent = '学习率';
+  el('l-c4').innerHTML = '<span><i style="background:#722ed1"></i>lr</span>';
+  el('srcNote').textContent = '数据来源：outputs/<run>/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。';
+  const timeByStep = buildTimeMap(metrics);
+  const evals = metrics.filter(m => m.train_auc != null || m.val_auc != null);
+  drawChart(el('c-loss'), [
+    { name: 'batch', color: COLORS.blue, pts: metrics.map(m => [m.step, m.loss]) },
+    { name: 'train', color: COLORS.orange, pts: evals.map(m => [m.step, m.train_loss]) },
+  ], { yFmt: v => fmt(v, 3), timeByStep });
+  drawChart(el('c-loss2'), [
+    { name: 'train', color: COLORS.blue, pts: evals.map(m => [m.step, m.train_loss]) },
+    { name: 'val', color: COLORS.red, pts: evals.map(m => [m.step, m.val_loss]) },
+  ], { yFmt: v => fmt(v, 3), timeByStep });
+  drawChart(el('c-auc'), [
+    { name: 'train', color: COLORS.blue, pts: evals.map(m => [m.step, m.train_auc]) },
+    { name: 'val', color: COLORS.red, pts: evals.map(m => [m.step, m.val_auc]) },
+  ], { yFmt: v => fmt(v, 2), refLine: 0.65, timeByStep });
+  drawChart(el('c-lr'), [
+    { name: 'lr', color: COLORS.purple, pts: metrics.map(m => [m.step, m.lr]) },
+  ], { yFmt: v => String(v), timeByStep });
+}
+
+function nearestTime(timeByStep, step) {
+  if (!timeByStep || !timeByStep.size) return null;
+  if (timeByStep.has(step)) return timeByStep.get(step);
+  let bestK = null, bestD = Infinity;
+  for (const k of timeByStep.keys()) {
+    const d = Math.abs(k - step);
+    if (d < bestD) { bestD = d; bestK = k; }
+  }
+  return bestK != null ? timeByStep.get(bestK) : null;
+}
+
+function drawChart(canvas, series, opt = {}) {
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  const hasTime = opt.timeByStep && opt.timeByStep.size > 0;
+  const pad = { l: 50, r: 16, t: 10, b: hasTime ? 32 : 22 };
+  const all = series.flatMap(s => s.pts).filter(p => p[1] != null && !Number.isNaN(p[1]));
+  if (!all.length) {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#8f959e'; ctx.font = '12px sans-serif'; ctx.fillText('暂无数据', W / 2 - 24, H / 2);
+    canvas._chartState = null;
+    return;
+  }
+  const xs = all.map(p => p[0]), ys = all.map(p => p[1]);
+  let x0 = Math.min(...xs), x1 = Math.max(...xs);
+  let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (x1 === x0) x1 = x0 + 1;
+  if (y1 === y0) { y1 = y0 + Math.max(0.01, Math.abs(y0) * 0.1); y0 = y0 - Math.max(0.01, Math.abs(y0) * 0.1); }
+  if (opt.refLine != null) { y0 = Math.min(y0, opt.refLine - 0.02); y1 = Math.max(y1, opt.refLine + 0.02); }
+  const span = y1 - y0; y0 -= span * 0.08; y1 += span * 0.08;
+  const X = v => pad.l + (v - x0) / (x1 - x0) * (W - pad.l - pad.r);
+  const Y = v => H - pad.b - (v - y0) / (y1 - y0) * (H - pad.t - pad.b);
+
+  // 均匀挑选 5-6 个 step 刻度
+  const uniqXs = Array.from(new Set(xs)).sort((a, b) => a - b);
+  const nTicks = Math.min(6, uniqXs.length);
+  const xTicks = [];
+  if (nTicks <= 1) {
+    xTicks.push(x0);
+  } else {
+    for (let i = 0; i < nTicks; i++) {
+      const idx = Math.round(i * (uniqXs.length - 1) / (nTicks - 1));
+      if (!xTicks.includes(uniqXs[idx])) xTicks.push(uniqXs[idx]);
+    }
+  }
+
+  function renderBase() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = '#e5e6eb'; ctx.lineWidth = 1; ctx.fillStyle = '#8f959e'; ctx.font = '10px sans-serif';
+    for (let i = 0; i <= 4; i++) {
+      const y = pad.t + i * (H - pad.t - pad.b) / 4, v = y1 - i * (y1 - y0) / 4;
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y); ctx.stroke();
+      ctx.fillText(opt.yFmt ? opt.yFmt(v) : v.toFixed(2), 4, y + 3);
+    }
+    // 纵向 step 网格线 + step / 时间双行刻度
+    for (let i = 0; i < xTicks.length; i++) {
+      const xv = xTicks[i], xp = X(xv);
+      ctx.strokeStyle = '#f2f3f5';
+      ctx.beginPath(); ctx.moveTo(xp, pad.t); ctx.lineTo(xp, H - pad.b); ctx.stroke();
+      const sLabel = String(xv);
+      const sw = ctx.measureText(sLabel).width;
+      const sx = Math.max(pad.l, Math.min(W - pad.r - sw, xp - sw / 2));
+      ctx.fillStyle = '#646a73';
+      ctx.fillText(sLabel, sx, H - (hasTime ? 17 : 6));
+      if (hasTime) {
+        const ts = nearestTime(opt.timeByStep, xv);
+        const tLabel = fmtDur(ts);
+        if (tLabel) {
+          const tw = ctx.measureText(tLabel).width;
+          const tx = Math.max(pad.l, Math.min(W - pad.r - tw, xp - tw / 2));
+          ctx.fillStyle = '#9aa0a6';
+          ctx.fillText(tLabel, tx, H - 5);
+        }
+      }
+    }
+    if (opt.refLine != null) {
+      ctx.save(); ctx.setLineDash([4, 4]); ctx.strokeStyle = COLORS.gray;
+      ctx.beginPath(); ctx.moveTo(pad.l, Y(opt.refLine)); ctx.lineTo(W - pad.r, Y(opt.refLine)); ctx.stroke(); ctx.restore();
+    }
+    for (const s of series) {
+      const pts = s.pts.filter(p => p[1] != null && !Number.isNaN(p[1]));
+      if (!pts.length) continue;
+      ctx.strokeStyle = s.color; ctx.lineWidth = 1.6; ctx.beginPath();
+      pts.forEach((p, i) => i ? ctx.lineTo(X(p[0]), Y(p[1])) : ctx.moveTo(X(p[0]), Y(p[1])));
+      ctx.stroke();
+      ctx.fillStyle = s.color;
+      for (const p of pts) { ctx.beginPath(); ctx.arc(X(p[0]), Y(p[1]), 2, 0, Math.PI * 2); ctx.fill(); }
+    }
+  }
+  renderBase();
+
+  canvas._chartState = { series, opt, uniqXs, W, H, pad, X, Y, renderBase };
+  if (!canvas._hoverBound) {
+    canvas._hoverBound = true;
+    canvas.addEventListener('mousemove', (e) => {
+      const st = canvas._chartState;
+      const tip = el('chartTip');
+      if (!st || !st.uniqXs.length) { tip.style.display = 'none'; return; }
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      if (mx < st.pad.l || mx > st.W - st.pad.r) { st.renderBase(); tip.style.display = 'none'; return; }
+      let nearX = st.uniqXs[0], bestD = Infinity;
+      for (const xv of st.uniqXs) {
+        const d = Math.abs(st.X(xv) - mx);
+        if (d < bestD) { bestD = d; nearX = xv; }
+      }
+      st.renderBase();
+      const c2 = canvas.getContext('2d');
+      c2.save(); c2.setLineDash([3, 3]); c2.strokeStyle = '#86909c'; c2.lineWidth = 1;
+      const cx = st.X(nearX);
+      c2.beginPath(); c2.moveTo(cx, st.pad.t); c2.lineTo(cx, st.H - st.pad.b); c2.stroke();
+      c2.restore();
+      const rows = [];
+      for (const s of st.series) {
+        const pt = s.pts.find(p => p[0] === nearX && p[1] != null && !Number.isNaN(p[1]));
+        if (!pt) continue;
+        c2.fillStyle = '#fff'; c2.beginPath(); c2.arc(cx, st.Y(pt[1]), 4.5, 0, Math.PI * 2); c2.fill();
+        c2.fillStyle = s.color; c2.beginPath(); c2.arc(cx, st.Y(pt[1]), 3, 0, Math.PI * 2); c2.fill();
+        const vStr = st.opt.yFmt ? st.opt.yFmt(pt[1]) : String(pt[1]);
+        rows.push(`<div class="row"><span class="dot" style="background:${s.color}"></span><span>${esc(s.name)}:</span><b>${esc(vStr)}</b></div>`);
+      }
+      if (!rows.length) { tip.style.display = 'none'; return; }
+      const ts = nearestTime(st.opt.timeByStep, nearX);
+      const tStr = ts != null ? ` · ${fmtDur(ts)}` : '';
+      tip.innerHTML = `<div class="hd">step ${esc(nearX)}${esc(tStr)}</div>` + rows.join('');
+      tip.style.display = 'block';
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      const left = Math.min(window.innerWidth - tw - 12, e.clientX + 14);
+      const top = Math.max(8, Math.min(window.innerHeight - th - 12, e.clientY - th / 2));
+      tip.style.left = left + 'px';
+      tip.style.top = top + 'px';
+    });
+    canvas.addEventListener('mouseleave', () => {
+      if (canvas._chartState) canvas._chartState.renderBase();
+      el('chartTip').style.display = 'none';
+    });
+  }
+}
+
+function schedule() {
+  clearTimeout(S.timer);
+  const rec = S.runs.find(r => r.name === S.current);
+  const running = rec && !rec.done;
+  el('refreshHint').textContent = running ? '运行中，每 10 秒自动刷新' : '已完成';
+  if (running) S.timer = setTimeout(() => { loadRuns(); }, 10000);
+}
+
+/* ---------------- 顶部控件 ---------------- */
+el('q').addEventListener('input', (e) => { S.q = e.target.value.trim(); renderAll(); });
+el('btnFav').onclick = () => { UI.favOpen = !UI.favOpen; saveUI(); renderFav(); };
+// 收藏夹用事件委托：renderFav 会重写 innerHTML，绑定在元素上的 onclick 会被丢掉
+el('favList').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pop]');
+  if (!b) return;
+  UI.collapsed = UI.collapsed.filter(x => x !== b.dataset.pop);
+  saveUI(); renderAll();
+});
+el('btnAll').onclick = () => { UI.collapsed = []; saveUI(); renderAll(); };
+el('btnReset').onclick = () => {
+  UI.pinned = []; UI.collapsed = []; UI.order = []; UI.groupOverride = {}; UI.familyOverride = {}; UI.groupOpen = {};
+  saveUI(); renderAll();
+};
+window.addEventListener('resize', () => {
+  if (!S.detail) return;
+  if (S.detail.is_rl) drawRLAll(S.detail.metrics || []);
+  else drawAll(S.detail.metrics || []);
+});
+
+loadUI();
+loadRuns();
+</script>
+</body>
+</html>

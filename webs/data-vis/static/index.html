@@ -1,0 +1,1245 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>ImageAdsAgent · 图文广告生成与评测平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f0f2f5; color: #1f2329; }
+  header { position: sticky; top: 0; z-index: 10; background: #fff; padding: 10px 16px 0; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .hrow { display: flex; align-items: baseline; gap: 14px; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  .meta { color: #646a73; font-size: 12px; }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 7px 16px; text-decoration: none; color: #646a73; border-radius: 6px 6px 0 0; }
+  nav a.active { background: #f0f2f5; color: #1f2329; font-weight: 600; }
+  .subtabs { display: flex; gap: 6px; margin-top: 4px; }
+  .subtab { padding: 4px 12px; border-radius: 12px; font-size: 12px; background: #f2f3f5; color: #646a73; cursor: pointer; user-select: none; }
+  .subtab.active { background: #3370ff; color: #fff; }
+  .bar { display: flex; gap: 10px; align-items: center; padding: 10px 16px 6px; flex-wrap: wrap; }
+  input[type=text] { border: 1px solid #d0d3d6; border-radius: 4px; padding: 4px 8px; font-size: 12px; width: 300px; }
+  select { border: 1px solid #d0d3d6; border-radius: 4px; padding: 4px 6px; font-size: 12px; background: #fff; color: #1f2329; }
+  .cards { padding: 6px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: #fff; border-radius: 8px; padding: 12px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .prod { border-bottom: 1px dashed #e5e6eb; padding-bottom: 8px; margin-bottom: 10px; font-size: 12px; color: #41464d; display: flex; flex-direction: column; gap: 3px; }
+  .prod .row1 { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
+  .prod a { color: #3370ff; text-decoration: none; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+  .badge { display: inline-block; border-radius: 3px; padding: 0 6px; font-size: 11px; background: #f2f3f5; color: #646a73; white-space: nowrap; }
+  .badge.blue { background: #eaf1ff; color: #3370ff; }
+  .badge.win { background: #e8f7ee; color: #0d9a55; font-weight: 600; }
+  .badge.lose { background: #f2f3f5; color: #86909c; }
+  .badge.fail { background: #fdecec; color: #d93026; }
+  .duo { display: grid; grid-template-columns: 430px minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  @media (max-width: 1200px) { .duo { grid-template-columns: 1fr; } }
+  .side { border: 1px solid #e5e6eb; border-radius: 6px; padding: 8px; }
+  .side.win { border-color: #0d9a55; box-shadow: 0 0 0 1px #0d9a5540 inset; }
+  .side.landing { border-color: #b9cffd; background: #fafcff; }
+  .side .st { display: flex; gap: 10px; align-items: center; font-size: 12px; color: #41464d; margin-bottom: 6px; }
+  .side .st b { font-size: 14px; }
+  .side .st a { color: #3370ff; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .imgs { display: flex; gap: 6px; overflow-x: auto; }
+  .imgs img { height: 255px; width: auto; border-radius: 4px; cursor: zoom-in; background: #e5e6eb; flex: 0 0 auto; }
+  .imgs .ph { height: 255px; min-width: 110px; display: flex; align-items: center; justify-content: center; color: #8f959e; background: #e5e6eb; border-radius: 4px; font-size: 11px; }
+  .title { color: #41464d; font-size: 12px; margin-top: 6px; word-break: break-all; }
+  #zoom { position: fixed; inset: 0; background: rgba(0,0,0,.82); display: none; align-items: center; justify-content: center; z-index: 100; }
+  #zoom img { max-width: 94vw; max-height: 94vh; }
+  .empty { text-align: center; color: #8f959e; padding: 40px; }
+
+  /* ---- url parse ---- */
+  .urow { display: grid; grid-template-columns: 330px 320px minmax(0, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 1500px) { .urow { grid-template-columns: 300px 300px minmax(0, 1fr); } }
+  @media (max-width: 1200px) {
+    .urow { grid-template-columns: 1fr; }
+    .ushot, .shotph { max-width: 420px; }
+  }
+  .ucol { min-width: 0; }
+  .imgarea { display: flex; flex-direction: column; gap: 12px; }
+  .ulink { font-weight: 600; color: #3370ff; text-decoration: none; word-break: break-all; font-size: 12px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+  .ulink:hover { text-decoration: underline; }
+  .finalurl { color: #8f959e; font-size: 11px; word-break: break-all; margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ubadges { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; }
+  .ushot { width: 100%; height: auto; margin-top: 10px; border-radius: 6px; border: 1px solid #e5e6eb; background: #f5f6f7; cursor: zoom-in; display: block; }
+  .shotph { width: 100%; aspect-ratio: 8 / 5; margin-top: 10px; display: flex; align-items: center; justify-content: center; color: #8f959e; background: #f2f3f5; border-radius: 6px; font-size: 12px; }
+  .blockhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: #646a73; min-width: 0; }
+  .bh-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bh-metric { color: #8f959e; font-size: 11px; white-space: nowrap; }
+  .carousel-block { border-top: 1px solid #e5e6eb; padding-top: 10px; }
+  .pname { font-size: 15px; font-weight: 600; line-height: 1.35; margin-bottom: 6px; word-break: break-word; }
+  .kv { font-size: 12px; color: #41464d; margin-top: 4px; word-break: break-word; }
+  .kv .k { color: #8f959e; }
+  ul.sp { margin: 3px 0 0; padding-left: 18px; font-size: 12px; color: #41464d; }
+  ul.sp li { margin: 1px 0; }
+  .attrs { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
+  .attr { font-size: 11px; background: #f2f3f5; border-radius: 3px; padding: 1px 5px; color: #4e5969; }
+  .pdesc { font-size: 12px; color: #4e5969; margin-top: 6px; max-height: 96px; overflow: auto; line-height: 1.45; }
+  .imgstrip { display: flex; gap: 10px; overflow-x: auto; min-width: 0; padding-bottom: 4px; }
+  .imgcard { width: 200px; flex: 0 0 200px; border: 1px solid #e5e6eb; border-radius: 6px; padding: 6px; background: #fff; }
+  .imbox { height: 200px; display: flex; align-items: center; justify-content: center; background: #f5f6f7; border-radius: 4px; overflow: hidden; }
+  .imbox img { max-width: 100%; max-height: 200px; cursor: zoom-in; }
+  .imbox .ph.small { height: 200px; min-width: 0; width: 100%; }
+  .imrole { margin-top: 6px; }
+  .imtitle { font-size: 12px; color: #1f2329; font-weight: 600; margin-top: 4px; max-height: 38px; overflow: hidden; }
+  .imcap { font-size: 11px; color: #646a73; line-height: 1.4; margin-top: 3px; max-height: 110px; overflow: auto; }
+  .imocr { font-size: 10px; color: #9aa0a6; margin-top: 3px; max-height: 48px; overflow: auto; white-space: pre-wrap; }
+  .pager { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 0 0 40px; color: #646a73; font-size: 12px; }
+  .pager button { border: 1px solid #d0d3d6; background: #fff; border-radius: 4px; padding: 4px 12px; cursor: pointer; font-size: 12px; color: #1f2329; }
+  .pager button:disabled { color: #c0c4cc; cursor: default; }
+
+  /* ---- relevance test ---- */
+  .relrow { display: grid; grid-template-columns: 250px 360px 260px minmax(0, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 1500px) { .relrow { grid-template-columns: 220px 320px 240px minmax(0, 1fr); } }
+  @media (max-width: 1200px) { .relrow { grid-template-columns: 1fr; } }
+  .relcol { min-width: 0; }
+  .relshot { width: 100%; height: auto; border: 1px solid #e5e6eb; border-radius: 6px; background: #f5f6f7; cursor: zoom-in; display: block; }
+  .relshotph { width: 100%; aspect-ratio: 8 / 5; display: flex; align-items: center; justify-content: center; color: #8f959e; background: #f2f3f5; border-radius: 6px; font-size: 12px; }
+  .relimgs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; margin-top: 8px; width: 100%; }
+  .relimgs img { height: 118px; width: auto; border-radius: 4px; background: #e5e6eb; cursor: zoom-in; flex: 0 0 auto; }
+  .relcar { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+  .relcar img { height: 210px; width: 100%; object-fit: contain; border-radius: 4px; cursor: zoom-in; background: #f5f6f7; flex: 0 0 100%; scroll-snap-align: start; }
+  .relcar { scroll-snap-type: x mandatory; }
+  .relq { max-height: 440px; overflow-y: auto; border: 1px solid #e5e6eb; border-radius: 6px; }
+  .relq table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .relq th { position: sticky; top: 0; background: #f7f8fa; color: #646a73; font-weight: 600; text-align: left; padding: 5px 6px; border-bottom: 1px solid #e5e6eb; z-index: 1; }
+  .relq td { padding: 4px 6px; border-bottom: 1px solid #f0f1f3; vertical-align: top; }
+  .relq tr.lv0 td:first-child { box-shadow: inset 3px 0 #0d9a55; }
+  .relq tr.lv1 td:first-child { box-shadow: inset 3px 0 #3370ff; }
+  .relq tr.lv2 td:first-child { box-shadow: inset 3px 0 #ff8800; }
+  .relq tr.lv3 td:first-child { box-shadow: inset 3px 0 #c0c4cc; }
+  .badge.lv0 { background: #e8f7ee; color: #0d9a55; }
+  .badge.lv1 { background: #eaf1ff; color: #3370ff; }
+  .badge.lv2 { background: #fff3e8; color: #d25f00; }
+  .badge.lv3 { background: #f2f3f5; color: #86909c; }
+  .mono { color: #8f959e; font-size: 11px; }
+  .relqhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: #646a73; }
+
+  /* ---- 单图生成对比 ---- */
+  .genwrap { padding-bottom: 24px; }
+  .gencase { display: grid; grid-template-columns: 420px minmax(0, 1fr); gap: 14px; align-items: start;
+             background: #fff; border-radius: 8px; padding: 12px 14px; margin: 0 0 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .gencase:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  @media (max-width: 1600px) { .gencase { grid-template-columns: 360px minmax(0, 1fr); } }
+  @media (max-width: 1000px) { .gencase { grid-template-columns: 1fr; } }
+  .genscroll { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; align-items: flex-start; }
+  .ginfo { min-width: 0; }
+  .gcell { flex: 0 0 230px; width: 230px; }
+  @media (max-width: 1600px) { .gcell { flex-basis: 205px; width: 205px; } }
+  .gmlabel { font-size: 11px; color: #646a73; line-height: 1.3; margin-bottom: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gmlabel.orig { color: #8f959e; }
+  .gimgbox { height: 370px; display: flex; align-items: center; justify-content: center; background: #f5f6f7; border-radius: 6px; overflow: hidden; }
+  @media (max-width: 1600px) { .gimgbox { height: 330px; } }
+  .geval { margin-top: 6px; min-height: 86px; border: 1px dashed #e5e6eb; border-radius: 6px; background: #fafbfc; padding: 6px 8px; font-size: 11px; color: #8f959e; }
+  .glink { font-weight: 600; color: #3370ff; text-decoration: none; word-break: break-all; font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .glink:hover { text-decoration: underline; }
+  .gshot { width: 100%; max-height: 220px; object-fit: cover; object-position: top; border: 1px solid #e5e6eb; border-radius: 6px; cursor: zoom-in; margin-top: 8px; background: #f5f6f7; display: block; }
+  .gshotph { width: 100%; height: 160px; display: flex; align-items: center; justify-content: center; color: #8f959e; background: #f2f3f5; border-radius: 6px; font-size: 12px; margin-top: 8px; }
+  .gprod { font-size: 12px; color: #41464d; margin-top: 8px; }
+  .gprod .pname { font-size: 14px; font-weight: 600; line-height: 1.35; }
+  .gprod .kv { margin-top: 3px; }
+  .gprod .k { color: #8f959e; }
+  .gprod ul.sp { margin: 3px 0 0; padding-left: 18px; max-height: 80px; overflow: auto; }
+  .gprod .pdesc { color: #4e5969; margin-top: 5px; max-height: 70px; overflow: auto; line-height: 1.4; }
+  .gq { margin-top: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+  .gq b { font-size: 13px; color: #1f2329; }
+  .grefs { display: flex; gap: 6px; margin-top: 8px; }
+  .grefs img { width: 72px; height: 72px; object-fit: cover; border-radius: 4px; border: 1px solid #e5e6eb; cursor: zoom-in; background: #f2f3f5; }
+  .gprompt { font-size: 11px; color: #4e5969; line-height: 1.45; margin-top: 8px; max-height: 150px; overflow: auto; background: #f7f8fa; border-radius: 4px; padding: 6px 8px; white-space: pre-wrap; }
+  .gmeta { font-size: 11px; color: #8f959e; margin-top: 6px; word-break: break-all; }
+  .gimg { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; background: #f5f6f7; cursor: zoom-in; display: block; }
+  .gimgph { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; color: #8f959e; background: #f2f3f5; border-radius: 6px; font-size: 11px; text-align: center; padding: 8px; }
+  .gimgph.pending { border: 1px dashed #d0d3d6; background: #fafbfc; }
+  .gevrow { display: flex; align-items: center; gap: 4px; line-height: 1.55; }
+  .gwho { flex: 0 0 64px; font-weight: 600; color: #41464d; }
+  .gscore { flex: 0 0 34px; text-align: center; border-radius: 3px; padding: 0 2px; font-weight: 600; }
+  .gscore.s0 { background: #ffece8; color: #d93026; }
+  .gscore.s1 { background: #e8f7ee; color: #0d9a55; }
+  .gscore.s2 { background: #fff3e8; color: #d25f00; }
+  .gscore.s3 { background: #f2f3f5; color: #86909c; }
+  .gtypes { flex: 1; min-width: 0; color: #646a73; white-space: normal; word-break: break-all;
+            line-height: 1.35; max-height: 2.7em; overflow: hidden; }
+  .gdetail { margin: 0 0 2px 62px; }
+  .gdetail summary { cursor: pointer; color: #8f959e; font-size: 10px; }
+  .gdetail div { color: #4e5969; font-size: 10px; line-height: 1.45; max-height: 130px; overflow: auto; padding: 3px 0; white-space: pre-wrap; }
+  .gevempty { color: #8f959e; }
+  .gerr { color: #d93026; }
+  .gsummary { background: #fff; border-radius: 8px; padding: 10px 14px; margin: 0 0 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); font-size: 12px; color: #41464d; }
+  .gsummary table { border-collapse: collapse; margin-top: 6px; font-size: 11px; }
+  .gsummary th, .gsummary td { border: 1px solid #e5e6eb; padding: 3px 8px; text-align: right; }
+  .gsummary th { background: #f7f8fa; color: #646a73; font-weight: 600; }
+
+  /* ---- 初步生成效果 ---- */
+  .agentcase { display: grid; grid-template-columns: 380px 300px minmax(0, 1fr) 270px;
+               gap: 14px; align-items: start; background: #fff; border-radius: 8px;
+               padding: 12px 14px; margin: 0 0 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .agentcase:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  @media (max-width: 1700px) { .agentcase { grid-template-columns: 340px 270px minmax(0, 1fr) 250px; } }
+  @media (max-width: 1200px) { .agentcase { grid-template-columns: 1fr 1fr; } .agentimgs, .agentreward { grid-column: 1 / -1; } }
+  /* ---- 多 agent×image_gen 并排：左列不变，右侧每个组合一行 ---- */
+  .agentcase.multi { grid-template-columns: 380px minmax(0, 1fr); }
+  .agentcase.multi .agentruns { display: flex; flex-direction: column; min-width: 0; }
+  .agentrunrow { display: grid; grid-template-columns: 300px minmax(0, 1fr) 270px; gap: 14px;
+                 align-items: start; min-width: 0; border-top: 1px solid #e5e6eb; padding-top: 10px; margin-top: 10px; }
+  .agentrunrow:first-child { border-top: none; padding-top: 0; margin-top: 0; }
+  .runbadge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;
+              background: #e8f3ff; color: #1664ff; margin-bottom: 6px; font-family: var(--mono, monospace); }
+  .runbadge.missing { background: #f2f3f5; color: #86909c; }
+  @media (max-width: 1700px) { .agentcase.multi { grid-template-columns: 340px minmax(0, 1fr); }
+    .agentrunrow { grid-template-columns: 270px minmax(0, 1fr) 250px; } }
+  @media (max-width: 1200px) { .agentcase.multi { grid-template-columns: 1fr; }
+    .agentrunrow { grid-template-columns: 1fr; } }
+  /* ---- run 多选 chip ---- */
+  .runpicker { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: 60%; }
+  .runchip { cursor: pointer; font-size: 11px; border: 1px solid #d5d8dd; border-radius: 12px;
+             padding: 3px 10px; background: #fff; color: #4e5969; user-select: none; white-space: nowrap; }
+  .runchip:hover { border-color: #1664ff; color: #1664ff; }
+  .runchip.on { background: #1664ff; border-color: #1664ff; color: #fff; }
+  .runchip.dragging { opacity: .35; }
+  .runchip.dropzone { box-shadow: 0 0 0 2px #1664ff inset; }
+  /* ---- dataset tab 拖动排序 ---- */
+  .subtab { cursor: pointer; }
+  .subtab.dragging { opacity: .35; }
+  .subtab.dropzone { outline: 2px dashed #1664ff; outline-offset: 1px; }
+  .agentpred { min-width: 0; }
+  .agentcolhead { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; font-size: 12px; color: #646a73; min-width: 0; }
+  .agentplan { border: 1px solid #e5e6eb; border-radius: 6px; background: #fafbfc; padding: 5px 8px; }
+  .agentplan summary { cursor: pointer; font-weight: 600; font-size: 12px; color: #41464d; }
+  .agentplantext { font-size: 12px; color: #4e5969; line-height: 1.5; white-space: pre-wrap;
+                   max-height: 220px; overflow: auto; padding-top: 5px; }
+  .agentpitem { border-top: 1px dashed #e5e6eb; padding-top: 6px; margin-top: 6px; }
+  .agentpitem .refs { color: #8f959e; font-size: 11px; margin-left: 4px; }
+  .agentpprompt summary { cursor: pointer; color: #646a73; font-size: 10px; overflow: hidden;
+                          text-overflow: ellipsis; white-space: nowrap; }
+  .agentpprompt div { color: #4e5969; font-size: 10px; line-height: 1.45; white-space: pre-wrap;
+                      max-height: 110px; overflow: auto; padding: 3px 0; }
+  .agentimgs { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px;
+               align-items: flex-start; min-width: 0; }
+  .agentimgcell { flex: 0 0 230px; width: 230px; }
+  .agentimgcell .gimgbox { height: 300px; }
+  .agentrefs { display: flex; gap: 4px; flex-wrap: wrap; min-height: 48px; align-content: flex-start;
+               margin: 4px 0 6px; }
+  .agentrefs img { width: 48px; height: 48px; object-fit: cover; border-radius: 3px;
+                   border: 1px solid #e5e6eb; cursor: zoom-in; background: #f2f3f5; }
+  .agentrefs .mono { line-height: 48px; }
+  .agentreward { border: 1px solid #e5e6eb; border-radius: 6px; padding: 8px; font-size: 11px;
+                 color: #41464d; min-width: 0; }
+  .agentrwrow { display: flex; align-items: center; gap: 6px; line-height: 1.7; }
+  .agentrwrow .gwho { flex: 0 0 58px; }
+  .agentrwscore { font-weight: 600; min-width: 34px; text-align: center; border-radius: 3px;
+                  padding: 0 3px; background: #f2f3f5; }
+  .agentrwscore.s1 { background: #e8f7ee; color: #0d9a55; }
+  .agentrwscore.s2 { background: #fff3e8; color: #d25f00; }
+  .agentrwscore.s0 { background: #ffece8; color: #d93026; }
+  .agentrwscore.s3 { background: #f2f3f5; color: #86909c; }
+  .agentrwnote { color: #8f959e; font-size: 10px; min-width: 0; overflow: hidden;
+                 text-overflow: ellipsis; white-space: nowrap; }
+  .agentbc { margin-top: 6px; border-top: 1px solid #e5e6eb; padding-top: 6px; }
+  .agentbcgroup { border-top: 1px dashed #f0f1f3; padding-top: 4px; margin-top: 4px; }
+  .agentbcgroup:first-child { border-top: 0; padding-top: 0; margin-top: 2px; }
+  .agentbcimg { font-weight: 600; color: #41464d; }
+  .agentbcitem { color: #4e5969; line-height: 1.4; margin: 2px 0 0 10px; word-break: break-word; }
+  .agentbcitem .sv { color: #d25f00; }
+  .agentbcnone { color: #8f959e; margin-left: 6px; }
+  .agentstatus.ok { color: #0d9a55; }
+  .agentstatus.partial { color: #d25f00; }
+  .agentstatus.failed { color: #d93026; }
+  /* ---- rollout group 子页（静态页 iframe） ---- */
+  .rollout-wrap { display: flex; flex-direction: column; gap: 8px; }
+  .rollout-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #646a73; }
+  .rollout-bar select { font-size: 12px; padding: 4px 8px; border: 1px solid #e5e6eb; border-radius: 6px; background: #fff; }
+  .rollout-frame { width: 100%; height: calc(100vh - 190px); min-height: 640px; border: 1px solid #e5e6eb; border-radius: 8px; background: #f5f6f7; }
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <h1>ImageAdsAgent · 图文广告生成与评测平台</h1>
+    <span class="meta" id="meta"></span>
+  </div>
+  <nav>
+    <a href="/" class="active">Dataset</a>
+    <a href="/experiments">实验</a>
+    <a href="/train">训练指标</a>
+  </nav>
+  <div class="subtabs" id="subtabs">
+    <span class="subtab active" data-tab="feed_pair">feed pair</span>
+    <span class="subtab" data-tab="url_parse">url_parse</span>
+    <span class="subtab" data-tab="rel_test">相关性测试结果</span>
+    <span class="subtab" data-tab="gen_compare">单图生成对比</span>
+    <span class="subtab" data-tab="agent_gen">初步生成效果</span>
+    <span class="subtab" data-tab="rollout_group">rollout group</span>
+  </div>
+</header>
+<div class="bar">
+  <input type="text" id="q" placeholder="过滤：campaign / 类目 / 国家 / 标题 / 域名…">
+  <input type="text" id="gen_urlq" class="gen-only" style="display:none" placeholder="URL 关键词筛选（空格分隔，全部命中）">
+  <div id="f_agent_runs" class="agent-only runpicker" style="display:none" title="选择要并排对比的 agent baseline run（可多选，点击切换）"></div>
+  <select id="f_quality" class="parse-only" style="display:none">
+    <option value="">全部质量</option>
+    <option value="strong">strong（高置信）</option>
+    <option value="weak">weak（弱/失败）</option>
+  </select>
+  <select id="f_ptype" class="parse-only" style="display:none">
+    <option value="">全部类型</option>
+    <option value="product">商品页</option>
+    <option value="other">其他 / 服务页</option>
+  </select>
+  <select id="f_size" class="parse-only" style="display:none">
+    <option value="20">20 行/页</option>
+    <option value="50">50 行/页</option>
+    <option value="100">100 行/页</option>
+  </select>
+</div>
+<div class="cards" id="cards"></div>
+<div class="pager" id="pager" style="display:none">
+  <button id="prevPage">‹ 上一页</button>
+  <span id="pageInfo"></span>
+  <button id="nextPage">下一页 ›</button>
+</div>
+<div id="zoom"><img id="zoomImg"></div>
+<script>
+const state = {
+  tab: 'feed_pair',
+  pairRows: [],
+  pairMeta: '',
+  parse: { page: 1, pages: 1, total: 0, rows: [], stats: null, loaded: false },
+  rel: { page: 1, pages: 1, total: 0, rows: [], models: [], summary: {}, loaded: false },
+  gen: { rows: [], models: [], stats: {}, loaded: false, q: '', urlq: '' },
+  agent: { rows: [], runs: [], run: null, selected: [], per_run: {}, total: 0, done: 0,
+           status_counts: {}, loaded: false, q: '' },
+  rollout: { runs: [], run: null, loaded: false },
+};
+
+function fmtCtr(v) { return v == null ? '—' : (v * 100).toFixed(2) + '%'; }
+function esc(s) { return (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function hostOf(u) {
+  try { return new URL(u).host + (new URL(u).pathname.length > 32 ? new URL(u).pathname.slice(0, 32) + '…' : new URL(u).pathname); }
+  catch (e) { return (u || '').slice(0, 48); }
+}
+
+/* ---------------- feed pair ---------------- */
+function imgHtml(aweme, urls) {
+  if (!urls || !urls.length) return '<div class="ph">无图片</div>';
+  return urls.map((u, i) =>
+    `<img loading="lazy" src="/pair_img?aweme=${aweme}&i=${i}&u=${encodeURIComponent(u)}"
+          onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'加载失败'}))">`
+  ).join('');
+}
+
+function landingHtml(row) {
+  const url = row.external_url_a || row.external_url_b || '';
+  if (!url) return '';
+  const src = `/landing_shot?u=${encodeURIComponent(url)}`;
+  return `<div class="side landing">
+    <div class="st">
+      <span class="badge blue">原始网页</span>
+      <a href="${esc(url)}" target="_blank" rel="noreferrer" title="${esc(url)}">${esc(hostOf(url))}</a>
+    </div>
+    <div class="imgs"><img loading="lazy" src="${src}" alt="落地页截图"
+      onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'暂无截图'}))"></div>
+    <div class="title">商品落地页（该 pair 共用）</div>
+  </div>`;
+}
+
+function sideHtml(row, side, isWinner) {
+  const aweme = row[`aweme_${side}`];
+  const label = isWinner ? '胜出' : '对照';
+  return `<div class="side ${isWinner ? 'win' : ''}">
+    <div class="st">
+      <span class="badge ${isWinner ? 'win' : 'lose'}">${label}</span>
+      <span>show ${Math.round(row['show_' + side] ?? 0)}</span>
+      <span>click ${Math.round(row['click_' + side] ?? 0)}</span>
+      <span>CTR <b>${fmtCtr(row['ctr_' + side])}</b></span>
+      <span>日期 ${esc(row['date_' + side])}</span>
+      <span class="badge blue">${esc(aweme)}</span>
+    </div>
+    <div class="imgs">${imgHtml(aweme, row['urls_' + side])}</div>
+    <div class="title">${esc(row['title_' + side])}</div>
+  </div>`;
+}
+
+function productHtml(r) {
+  const url = r.external_url_a || r.external_url_b || '';
+  const sameTitle = (r.title_a || '') === (r.title_b || '');
+  const vert = [r.l1, r.l2, r.l3, r.l4].filter(Boolean).join(' / ');
+  return `<div class="prod">
+    <div class="row1">
+      <span class="badge">${esc(r.ad_type)}</span>
+      ${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer" title="${esc(url)}">${esc(hostOf(url))}</a>` : '<span class="badge">无落地页</span>'}
+      <span>广告主 <b>${esc(r.advertiser_name || '—')}</b>${r.advertiser_brand && r.advertiser_brand !== '__NULL__' ? '（' + esc(r.advertiser_brand) + '）' : ''}${String(r.is_smb) === '1' ? ' · SMB' : ''}</span>
+      <span>campaign ${esc(r.campaign_id)}</span>
+    </div>
+    <div class="row1">
+      <span>类目：${esc(vert || '—')}</span>
+      <span>${esc(r.country)} · ${esc(r.lang)}</span>
+      <span>图片数 A ${r.urls_a.length} / B ${r.urls_b.length}</span>
+      <span>CTR 差 ${r.ctr_a != null && r.ctr_b != null ? (Math.abs(r.ctr_a - r.ctr_b) * 100).toFixed(2) + 'pp' : '—'}</span>
+    </div>
+    <div class="row1">
+      <span>商品标题：${sameTitle ? esc(r.title_a || '—') : `A「${esc(r.title_a || '—')}」 / B「${esc(r.title_b || '—')}」`}</span>
+    </div>
+  </div>`;
+}
+
+function renderPairs(rows) {
+  document.getElementById('cards').innerHTML = rows.length ? rows.map((r, i) => {
+    const winner = (r.ctr_a ?? 0) >= (r.ctr_b ?? 0) ? 'a' : 'b';
+    const loser = winner === 'a' ? 'b' : 'a';
+    return `<div class="card">
+      <div style="color:#8f959e;font-size:11px;margin-bottom:6px">#${i + 1}</div>
+      ${productHtml(r)}
+      <div class="duo">${landingHtml(r)}${sideHtml(r, loser, false)}${sideHtml(r, winner, true)}</div>
+    </div>`;
+  }).join('') : '<div class="empty">没有匹配的数据</div>';
+}
+
+function applyPairFilter() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const rows = !q ? state.pairRows : state.pairRows.filter(r =>
+    [r.campaign_id, r.l1, r.l2, r.l3, r.l4, r.country, r.lang, r.title_a, r.title_b,
+     r.advertiser_name, r.external_url_a, r.external_url_b].join(' ').toLowerCase().includes(q));
+  document.getElementById('meta').textContent = state.pairMeta;
+  renderPairs(rows);
+}
+
+async function loadPairs() {
+  const d = await fetch('/api/pairs?n=1000&seed=42').then(x => x.json());
+  state.pairRows = d.rows || [];
+  state.pairMeta = `URL 有效的 pair 共 ${d.total_valid} 条，采样展示 ${d.n} 条（seed=${d.seed}）`;
+  if (state.tab === 'feed_pair') applyPairFilter();
+}
+
+/* ---------------- url parse ---------------- */
+const ROLE_LABEL = { main: '主图', gallery: '图集', detail: '细节图', scene: '场景图' };
+
+function parseRowHtml(r, idx) {
+  const p = r.product || {};
+  const price = p.price || {};
+  const priceStr = price.amount != null
+    ? `${esc(price.currency || '')} ${esc(price.amount)}`.trim()
+    : '—';
+  const cat = (p.category_path || []).join(' > ');
+  const attrs = Object.entries(p.attributes || {});
+  const qualityBadge = r.quality === 'strong'
+    ? '<span class="badge win">strong</span>' : '<span class="badge lose">weak</span>';
+  const typeBadge = r.page_type === 'product'
+    ? '<span class="badge blue">商品页</span>' : '<span class="badge">其他/服务</span>';
+  const failBadge = r.render_ok ? ''
+    : `<span class="badge fail" title="${esc(r.warning || '')}">渲染失败</span>`;
+  const sp = (p.selling_points || []).map(x => `<li>${esc(x)}</li>`).join('');
+  const parsedCards = (r.images || []).length ? r.images.map(im => `
+    <div class="imgcard">
+      <div class="imbox"><img loading="lazy" src="/page_img?u=${encodeURIComponent(im.url)}" alt="${esc(im.alt || '')}"
+        onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph small',textContent:'图片失效'}))"></div>
+      <div class="imrole"><span class="badge">${esc(ROLE_LABEL[im.role] || '图片')}</span></div>
+      ${im.alt ? `<div class="imtitle">${esc(im.alt)}</div>` : ''}
+      ${im.caption ? `<div class="imcap">${esc(im.caption)}</div>` : '<div class="imcap" style="color:#c0c4cc">无图片描述</div>'}
+      ${im.ocr_text ? `<div class="imocr">OCR: ${esc(im.ocr_text)}</div>` : ''}
+    </div>`).join('')
+    : '<div class="kv" style="color:#8f959e">未解析到商品/服务图片</div>';
+
+  const car = r.carousel;
+  const carUsable = car && car.images_available !== false;
+  const carCards = carUsable ? car.images.map((u, i) => `
+    <div class="imgcard">
+      <div class="imbox"><img loading="lazy" src="/pair_img?aweme=${car.carousel_id}&i=${i}&u=${encodeURIComponent(u)}" alt="carousel 图片 ${i + 1}"
+        onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph small',textContent:'图片失效'}))"></div>
+      <div class="imrole"><span class="badge">#${i + 1}</span></div>
+    </div>`).join('') : '';
+  const carHead = car
+    ? `<span class="badge win">Carousel 图片</span>
+       <span class="bh-title" title="carousel ${esc(car.carousel_id)}${car.title ? ' · ' + esc(car.title) : ''}">${esc(car.title || ('carousel ' + car.carousel_id))}</span>
+       <span class="bh-metric">show ${car.show != null ? Number(car.show).toLocaleString() : '—'} · CTR ${car.ctr != null ? (car.ctr * 100).toFixed(2) + '%' : '—'}${car.n_carousels > 1 ? ` · 另有 ${car.n_carousels - 1} 个` : ''}</span>`
+    : '<span class="badge">Carousel 图片</span>';
+  const carNote = !car
+    ? '该 URL 的 carousel 没有图片（多为纯视频素材）'
+    : (carUsable ? '' : 'Carousel 图片暂不可用（CDN 签名失效，本地无缓存）');
+
+  return `<div class="card">
+    <div class="urow">
+      <div class="ucol">
+        <a class="ulink" href="${esc(r.final_url || r.url)}" target="_blank" rel="noreferrer" title="${esc(r.url)}">${esc(r.url)}</a>
+        ${r.final_url && r.final_url !== r.url ? `<div class="finalurl">→ ${esc(r.final_url)}</div>` : ''}
+        <div class="ubadges">
+          ${qualityBadge}${typeBadge}${failBadge}
+          <span class="badge">#${idx}</span>
+        </div>
+        <img class="ushot" loading="lazy" src="/url_parse_shot?u=${encodeURIComponent(r.parse_url || r.url)}" alt="页面截图"
+          onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'shotph',textContent:'无页面截图'}))">
+      </div>
+      <div class="ucol">
+        <div class="pname">${esc(p.name || '（未解析到商品名）')}</div>
+        <div class="kv"><span class="k">品牌：</span>${esc(p.brand || '—')}</div>
+        <div class="kv"><span class="k">类目：</span>${esc(cat || '—')}${p.industry ? ' · ' + esc(p.industry) : ''}</div>
+        <div class="kv"><span class="k">价格：</span>${priceStr}${price.discount ? ' · 折扣 ' + esc(price.discount) : ''}</div>
+        ${sp ? `<div class="kv"><span class="k">卖点：</span></div><ul class="sp">${sp}</ul>` : ''}
+        ${attrs.length ? `<div class="attrs">${attrs.map(([k, v]) => `<span class="attr">${esc(k)}: ${esc(v)}</span>`).join('')}</div>` : ''}
+        ${p.description ? `<div class="pdesc">${esc(p.description)}</div>` : ''}
+      </div>
+      <div class="ucol imgarea">
+        <div class="block">
+          <div class="blockhead"><span class="badge blue">URL 解析图片</span>
+            <span class="bh-metric">${(r.images || []).length} 张</span></div>
+          <div class="imgstrip">${parsedCards}</div>
+        </div>
+        <div class="block carousel-block">
+          <div class="blockhead">${carHead}</div>
+          <div class="imgstrip">${carCards || `<div class="kv" style="color:#8f959e">${carNote}</div>`}</div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderParse() {
+  const s = state.parse;
+  const st = s.stats || {};
+  document.getElementById('meta').textContent =
+    `解析 URL ${st.total ?? 0} 个 · strong ${st.strong ?? 0} / weak ${st.weak ?? 0} · 商品页 ${st.product_pages ?? 0} · 有图 ${st.with_images ?? 0} · 有 carousel ${st.with_carousel ?? 0} · 渲染失败 ${st.render_failed ?? 0} · 当前筛选 ${s.total} 条`;
+  const start = (s.page - 1) * (s.page_size || 20);
+  document.getElementById('cards').innerHTML = s.rows.length
+    ? s.rows.map((r, i) => parseRowHtml(r, start + i + 1)).join('')
+    : '<div class="empty">没有匹配的数据</div>';
+  document.getElementById('pageInfo').textContent = `第 ${s.page} / ${s.pages} 页（共 ${s.total} 条）`;
+  document.getElementById('prevPage').disabled = s.page <= 1;
+  document.getElementById('nextPage').disabled = s.page >= s.pages;
+}
+
+async function loadParse() {
+  const q = document.getElementById('q').value.trim();
+  const quality = document.getElementById('f_quality').value;
+  const ptype = document.getElementById('f_ptype').value;
+  const size = document.getElementById('f_size').value;
+  const params = new URLSearchParams({
+    page: state.parse.page, page_size: size, q, quality, ptype,
+  });
+  const d = await fetch('/api/url_parse?' + params).then(x => x.json());
+  state.parse = Object.assign(state.parse, d, { loaded: true });
+  if (state.tab === 'url_parse') renderParse();
+}
+
+
+/* ---------------- relevance test ---------------- */
+const REL_LEVEL_CLASS = { '高相关': 'lv0', '中相关': 'lv1', '低相关': 'lv2', '不相关': 'lv3' };
+
+function relBadge(label) {
+  if (!label) return '<span class="badge">—</span>';
+  return `<span class="badge ${REL_LEVEL_CLASS[label] || ''}">${esc(label)}</span>`;
+}
+function relPredCell(p) {
+  if (!p || !p.label) return '<span class="mono">—</span>';
+  const s = p.score == null ? '—' : p.score.toFixed(2);
+  return `${relBadge(p.label)} <span class="mono">${s}</span>`;
+}
+function relQueryTable(qs, models) {
+  const head = `<tr><th style="width:36%">query</th><th>标签（生成）</th>`
+    + models.map(m => `<th>${esc(m.name)}</th>`).join('') + '</tr>';
+  const rows = qs.map(q => `<tr class="${REL_LEVEL_CLASS[q.level] || ''}">
+      <td>${esc(q.q)}</td>
+      <td>${relBadge(q.label)} <span class="mono">${q.score == null ? '—' : q.score.toFixed(2)}</span></td>
+      ${models.map(m => `<td>${relPredCell(q.models[m.key])}</td>`).join('')}
+    </tr>`).join('');
+  return `<div class="relq"><table>${head}${rows}</table></div>`;
+}
+function relCard(r, idx) {
+  const p = r.product || {};
+  const price = p.price || {};
+  const priceStr = price.amount != null ? `${esc(price.currency || '')} ${esc(price.amount)}`.trim() : '—';
+  const cat = (p.category_path || []).join(' > ');
+  const sp = (p.selling_points || []).slice(0, 5).map(x => `<li>${esc(x)}</li>`).join('');
+  const pageImgs = (r.images || []).map(im =>
+    `<img loading="lazy" src="/page_img?u=${encodeURIComponent(im.url)}" alt="${esc(im.alt || '')}"
+      onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'失效'}))">`).join('');
+  const car = r.carousel || {};
+  const carImgs = (car.images || []).map((u, i) =>
+    `<img loading="lazy" src="/pair_img?aweme=${car.carousel_id}&i=${i}&u=${encodeURIComponent(u)}" alt="carousel ${i + 1}"
+      onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'ph',textContent:'失效'}))">`).join('');
+  return `<div class="card">
+    <div style="color:#8f959e;font-size:11px;margin-bottom:6px">#${idx} · ${esc(r.carousel_id)}</div>
+    <div class="relrow">
+      <div class="relcol">
+        <a class="ulink" href="${esc(r.final_url || r.url)}" target="_blank" rel="noreferrer" title="${esc(r.url)}">${esc(r.url)}</a>
+        <div class="pname" style="margin-top:8px">${esc(p.name || '（未解析到商品名）')}</div>
+        <div class="kv"><span class="k">品牌：</span>${esc(p.brand || '—')}</div>
+        <div class="kv"><span class="k">类目：</span>${esc(cat || '—')}</div>
+        <div class="kv"><span class="k">价格：</span>${priceStr}${price.discount ? ' · 折扣 ' + esc(price.discount) : ''}</div>
+        ${sp ? `<ul class="sp">${sp}</ul>` : ''}
+        ${p.description ? `<div class="pdesc">${esc(p.description)}</div>` : ''}
+      </div>
+      <div class="relcol">
+        <img class="relshot" loading="lazy" src="/url_parse_shot?u=${encodeURIComponent(r.parse_url || r.url)}" alt="页面截图"
+          onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'relshotph',textContent:'无页面截图'}))">
+        <div class="relimgs">${pageImgs || '<div class="kv" style="color:#8f959e">未解析到页面图</div>'}</div>
+      </div>
+      <div class="relcol">
+        <div class="blockhead"><span class="badge blue">carousel</span><span class="bh-metric">${(car.images || []).length} 张</span></div>
+        <div class="relcar">${carImgs || '<div class="kv" style="color:#8f959e">无图片</div>'}</div>
+        <div class="title">${esc(car.title || '')}</div>
+      </div>
+      <div class="relcol">
+        <div class="relqhead"><span class="badge blue">query × 模型预测</span><span class="mono">${r.queries.length} 条 · 按高→低相关排序</span></div>
+        ${relQueryTable(r.queries, state.rel.models)}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderRelevance() {
+  const s = state.rel;
+  const sum = s.summary || {};
+  const accStr = Object.values(sum).map(x => `${x.name} acc ${x.acc == null ? '—' : (x.acc * 100).toFixed(1) + '%'}`).join(' · ');
+  document.getElementById('meta').textContent = `验证集 ${s.total_all ?? s.total} 个 carousel · 当前筛选 ${s.total} 个 · ${accStr}`;
+  const start = (s.page - 1) * (s.page_size || 10);
+  document.getElementById('cards').innerHTML = s.rows.length
+    ? s.rows.map((r, i) => relCard(r, start + i + 1)).join('')
+    : '<div class="empty">没有匹配的数据</div>';
+  document.getElementById('pageInfo').textContent = `第 ${s.page} / ${s.pages} 页（共 ${s.total} 条）`;
+  document.getElementById('prevPage').disabled = s.page <= 1;
+  document.getElementById('nextPage').disabled = s.page >= s.pages;
+}
+
+async function loadRelevance() {
+  const q = document.getElementById('q').value.trim();
+  const params = new URLSearchParams({ page: state.rel.page, page_size: 10, q });
+  const d = await fetch('/api/relevance?' + params).then(x => x.json());
+  state.rel = Object.assign(state.rel, d, { loaded: true, total_all: d.total });
+  if (state.tab === 'rel_test') renderRelevance();
+}
+
+/* ---------------- 单图生成对比 ---------------- */
+function genPrice(p) {
+  const price = p.price || {};
+  if (price.amount == null) return '—';
+  return `${price.currency || ''} ${price.amount}`.trim();
+}
+
+const BAD_CASE_NAMES = {
+  A1: '主体不一致', A2: '细节不一致', A3: '商品缺失/不可辨认', A4: '数量/组合不符',
+  B1: '物理/结构错误', B2: '外观形变/商品畸形', B3: '图像质量差', B4: '文字乱码/错误',
+  B5: '重复/拼接/模板感', B6: '版式/风格问题',
+  C1: '卖点/功能无依据', C2: '价格/促销错误', C3: '品牌/授权错误', C4: '产地/材质/规格错误',
+  D1: '违禁/敏感内容', D2: '侵权/肖像', D3: '误导性对比/医疗断言',
+};
+
+function typeLabel(t) {
+  const s = String(t == null ? '' : t).trim();
+  if (!s) return '';
+  const upper = s.toUpperCase();
+  if (BAD_CASE_NAMES[upper]) return BAD_CASE_NAMES[upper];
+  const m = s.match(/([A-D][1-9])/i);
+  if (m && BAD_CASE_NAMES[m[1].toUpperCase()]) return BAD_CASE_NAMES[m[1].toUpperCase()];
+  return s;
+}
+
+function humanizeReason(text) {
+  if (!text) return '';
+  let out = String(text);
+  for (const [code, name] of Object.entries(BAD_CASE_NAMES)) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(code + '\\s*' + esc, 'gi'), name);
+  }
+  out = out.replace(/(?<![A-Za-z0-9])([A-D][1-9])(?![0-9])/gi, m => {
+    const code = m.toUpperCase();
+    return BAD_CASE_NAMES[code] || m;
+  });
+  return out;
+}
+
+function scoreClass(score) {
+  if (score == null) return '';
+  if (score <= 0) return 's0';
+  if (score >= 0.9) return 's1';
+  if (score >= 0.6) return 's2';
+  return 's3';
+}
+
+function gevHtml(ev) {
+  if (!ev) return '<div class="geval"><span class="gevempty">reward 评估待接入</span></div>';
+  const order = [['qwen', 'Qwen8B'], ['qwen27b', 'Qwen27B'], ['deepseek', 'DeepSeek'], ['gemini', 'Gemini']];
+  const rows = order.map(([k, label]) => {
+    const x = ev[k];
+    if (!x) return `<div class="gevrow"><span class="gwho">${label}</span><span class="gevempty">—</span></div>`;
+    if (x.error) return `<div class="gevrow"><span class="gwho">${label}</span><span class="gerr" title="${esc(x.error)}">error</span></div>`;
+    const sc = x.score == null ? '—' : Number(x.score).toFixed(2);
+    const rawTypes = (x.badcase_list && x.badcase_list.length) ? x.badcase_list : (x.badcase_codes || []);
+    const names = rawTypes.map(typeLabel).filter(Boolean);
+    const types = names.length ? names.join('、') : '无 badcase';
+    const tip = names.join('、');
+    return `<div class="gevrow">
+      <span class="gwho">${label}</span>
+      <span class="gscore ${scoreClass(x.score)}">${sc}</span>
+      <span class="gtypes" title="${esc(tip)}">${esc(types)}</span>
+    </div>
+    <details class="gdetail"><summary>reason</summary><div>${esc(humanizeReason(x.reason || ''))}</div></details>`;
+  }).join('');
+  return `<div class="geval">${rows}</div>`;
+}
+
+function badcaseSummaryHtml(s) {
+  if (!s || !s.pairs) return '';
+  const order = [
+    ['qwen27b_vs_gemini', 'Qwen27B vs Gemini'],
+    ['qwen_vs_gemini', 'Qwen8B vs Gemini'],
+    ['deepseek_vs_gemini', 'DeepSeek vs Gemini'],
+    ['qwen_vs_deepseek', 'Qwen8B vs DeepSeek'],
+    ['qwen27b_vs_qwen8b', 'Qwen27B vs Qwen8B'],
+  ];
+  const rows = order.map(([k, label]) => {
+    const o = ((s.pairs || {})[k] || {}).overall || {};
+    if (!o.n) return '';
+    const pct = x => x == null ? '—' : (x * 100).toFixed(1) + '%';
+    const f3 = x => x == null ? '—' : Number(x).toFixed(3);
+    return `<tr><td>${label}</td><td>${o.n}</td><td>${pct(o.type_jaccard_mean)}</td>
+      <td>${f3(o.score_l1_mean)}</td><td>${pct(o.type_precision_mean)}</td>
+      <td>${pct(o.type_recall_mean)}</td></tr>`;
+  }).join('');
+  if (!rows) return '';
+  return `<div class="gsummary"><b>badcase 一致性汇总</b>
+    <span class="mono">（参照方依次为 Gemini / Gemini / Gemini / DeepSeek / Qwen8B；类型一致性 = Jaccard，score 误差 = L1）</span>
+    <table><thead><tr><th>对比</th><th>n</th><th>类型 Jaccard</th>
+      <th>score L1</th><th>类型 precision</th><th>类型 recall</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+}
+
+function genLeftHtml(r, idx, withPrompt) {
+  const p = r.product || {};
+  const cat = (p.category_path || []).join(' > ');
+  const sp = (p.selling_points || []).slice(0, 5).map(x => `<li>${esc(x)}</li>`).join('');
+  const refs = (r.reference_images || []).map(im =>
+    `<img loading="lazy" src="${im.src}" title="${esc(im.role || '')} ${esc(im.caption || '')}"
+      onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gimgph',textContent:'参考图失效',style:'width:72px;height:72px;aspect-ratio:auto'}))">`).join('');
+  const shot = r.parse_url
+    ? `<img class="gshot" loading="lazy" src="/url_parse_shot?u=${encodeURIComponent(r.parse_url)}" alt="页面截图"
+        onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gshotph',textContent:'无页面截图'}))">`
+    : '<div class="gshotph">无页面截图</div>';
+  const qcls = r.query_label === '高相关' ? 'lv0' : r.query_label === '中相关' ? 'lv1' : '';
+  return `<div class="ginfo">
+    <a class="glink" href="${esc(r.page_url || r.url)}" target="_blank" rel="noreferrer" title="${esc(r.page_url || r.url)}">${esc(r.page_url || r.url)}</a>
+    ${shot}
+    <div class="gprod">
+      <div class="pname">${esc(p.name || '（未解析到商品名）')}</div>
+      <div class="kv"><span class="k">品牌：</span>${esc(p.brand || '—')}</div>
+      <div class="kv"><span class="k">类目：</span>${esc(cat || '—')}</div>
+      <div class="kv"><span class="k">价格：</span>${esc(genPrice(p))}${p.price && p.price.discount ? ' · 折扣 ' + esc(p.price.discount) : ''}</div>
+      ${sp ? `<ul class="sp">${sp}</ul>` : ''}
+      ${p.description ? `<div class="pdesc">${esc(p.description)}</div>` : ''}
+    </div>
+    <div class="gq"><span class="badge ${qcls}">${esc(r.query_label || 'query')}</span><b>${esc(r.query || '—')}</b></div>
+    ${refs ? `<div class="grefs">${refs}</div>` : ''}
+    ${withPrompt ? `<div class="gprompt">${esc(r.prompt || '—')}</div>` : ''}
+    <div class="gmeta">#${idx} · ${esc(r.carousel_id)} · ${esc(r.l2 || '')}${r.overlay_text ? ' · overlay: ' + esc(r.overlay_text) : ''}</div>
+  </div>`;
+}
+
+function genRowHtml(r, idx) {
+  const first = genLeftHtml(r, idx, true);
+  const cell = (name, body, isOrig, ev) => `<div class="gcell">
+    <div class="gmlabel${isOrig ? ' orig' : ''}" title="${esc(name)}">${esc(name)}</div>
+    <div class="gimgbox">${body}</div>
+    ${gevHtml(ev)}</div>`;
+  const orig = cell('原始 carousel（第一张）', r.original
+    ? `<img class="gimg" loading="lazy" src="${r.original}" alt="original carousel"
+        onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gimgph',textContent:'原图加载失败'}))">`
+    : '<div class="gimgph">无原图</div>', true, (r.evals || {}).original);
+  const cells = (state.gen.models || []).filter(m => m.key !== 'original').map(m => {
+    const src = (r.images || {})[m.key];
+    return cell(m.name, src
+      ? `<img class="gimg" loading="lazy" src="${src}" alt="${esc(m.name)}"
+          onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gimgph',textContent:'加载失败'}))">`
+      : '<div class="gimgph pending">待生成</div>', false, (r.evals || {})[m.key]);
+  }).join('');
+  return `<div class="gencase">${first}<div class="genscroll">${orig}${cells}</div></div>`;
+}
+
+function renderGenCompare() {
+  const s = state.gen;
+  const q = (s.q || '').toLowerCase();
+  const urlKw = (s.urlq || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let rows = urlKw.length ? s.rows.filter(r => {
+    const urls = [r.url, r.page_url, r.final_url].join(' ').toLowerCase();
+    return urlKw.every(k => urls.includes(k));
+  }) : s.rows;
+  if (q) rows = rows.filter(r => {
+    const blob = [r.url, r.page_url, r.query, r.l2, r.l3, r.l4,
+      (r.product || {}).name, (r.product || {}).brand, r.prompt].join(' ').toLowerCase();
+    return blob.includes(q);
+  });
+  const ready = s.stats && s.stats.ready ? s.stats.ready : {};
+  const readyStr = (s.models || []).filter(m => m.key !== 'original')
+    .map(m => `${m.name} ${ready[m.key] || 0}/${s.rows.length}`).join(' · ');
+  const urlStr = urlKw.length ? ` · URL 关键词「${urlKw.join(' ')}」` : '';
+  document.getElementById('meta').textContent =
+    `单图生成对比 · ${s.rows.length} 个 case · 当前显示 ${rows.length}${urlStr} · ${readyStr}`;
+  document.getElementById('cards').innerHTML = rows.length
+    ? badcaseSummaryHtml(s.badcase_summary) +
+      `<div class="genwrap">${rows.map((r, i) => genRowHtml(r, i + 1)).join('')}</div>`
+    : (s.rows.length
+        ? '<div class="empty">没有匹配的 case，试试调整 URL 关键词</div>'
+        : '<div class="empty">还没有生成数据（先运行 code/image_gen/build_cases.py）</div>');
+}
+
+async function loadGenCompare(force) {
+  if (state.gen.loaded && !force) { renderGenCompare(); return; }
+  const d = await fetch('/api/gen_compare?ts=' + Date.now()).then(x => x.json());
+  state.gen = Object.assign(state.gen, d, { loaded: true });
+  if (state.tab === 'gen_compare') renderGenCompare();
+}
+
+/* ---------------- 初步生成效果 (agent baseline) ---------------- */
+const AGENT_STATUS_LABEL = { ok: '完成', partial: '部分完成', failed: '失败' };
+
+function agentNum(x) {
+  return (x == null || x === '' || isNaN(Number(x))) ? '—' : Number(x).toFixed(2);
+}
+
+function agentScoreClass(x) {
+  if (x == null || x === '' || isNaN(Number(x))) return '';
+  const v = Number(x);
+  if (v <= 0) return 's0';
+  if (v >= 0.9) return 's1';
+  if (v >= 0.6) return 's2';
+  return 's3';
+}
+
+function agentDefectHtml(d) {
+  if (d == null) return '—';
+  if (typeof d === 'string') return esc(humanizeReason(d));
+  const code = d.type || d.code || d.badcase_type || '';
+  const name = code ? typeLabel(code) : (d.name || '');
+  const head = [code, name].filter(Boolean).map(esc).join(' ');
+  const sev = d.severity ? `<span class="sv">（${esc(d.severity)}）</span>` : '';
+  const ev = d.evidence || d.desc || d.description || d.detail || '';
+  return `${head ? `<b>${head}</b>` : ''}${sev}${ev ? '：' + esc(ev) : ''}`;
+}
+
+function agentRefImgs(it) {
+  const refs = (it.refs || []).filter(x => x && x.src);
+  if (!refs.length) return '<span class="mono">无参考图</span>';
+  return refs.map(x => {
+    const tip = [x.id, x.role, x.caption].filter(Boolean).join(' ');
+    return `<img loading="lazy" src="${x.src}" title="${esc(tip)}" alt="${esc(x.id || 'ref')}"
+      onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'mono',textContent:'失效'}))">`;
+  }).join('');
+}
+
+function agentImgCell(it) {
+  const title = String(it.prompt || '').replace(/\s+/g, ' ');
+  const prompt = `<details class="agentpprompt">
+    <summary title="${esc(title)}">${esc(it.key)} · prompt</summary>
+    <div>${esc(it.prompt || '—')}</div>
+  </details>`;
+  let body;
+  if (it.image) {
+    body = `<img class="gimg" loading="lazy" src="${it.image}" alt="${esc(it.key)}"
+      onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gimgph',textContent:'加载失败'}))">`;
+  } else {
+    const msg = it.ok === false ? '生成失败' : '待生成';
+    const err = it.error ? ` title="${esc(it.error)}"` : '';
+    body = `<div class="gimgph pending"${err}>${msg}</div>`;
+  }
+  const refLabel = (it.ref || []).length ? ' · ref ' + esc(it.ref.join(', ')) : '';
+  return `<div class="gcell agentimgcell">
+    ${prompt}
+    <div class="agentrefs">${agentRefImgs(it)}</div>
+    <div class="gimgbox">${body}</div>
+    <div class="gmlabel">${esc(it.key)}${it.ok === false ? ' · failed' : ''}${refLabel}</div>
+  </div>`;
+}
+
+function agentPredHtml(r) {
+  const imgs = r.imgs || [];
+  const status = r.status || 'unknown';
+  const statusBadge = `<span class="badge agentstatus ${AGENT_STATUS_LABEL[status] ? status : ''}">${esc(AGENT_STATUS_LABEL[status] || status)}</span>`;
+  const items = imgs.map(it => `<div class="agentpitem">
+    <span class="badge blue">${esc(it.key)}</span>
+    <span class="refs">ref ${esc((it.ref || []).join(', ') || '无')}</span>
+    <details class="agentpprompt"><summary title="${esc(it.prompt || '')}">prompt</summary><div>${esc(it.prompt || '—')}</div></details>
+  </div>`).join('');
+  return `<div class="agentpred">
+    <div class="agentcolhead">
+      <span class="badge blue">模型预测</span>${statusBadge}
+      <span class="bh-metric">${imgs.length} 张图${r.gen_model ? ' · ' + esc(r.gen_model) : ''}</span>
+    </div>
+    <details class="agentplan" open><summary>plan</summary><div class="agentplantext">${esc(r.plan || '—')}</div></details>
+    ${items || '<div class="gevempty" style="margin-top:8px">无 imgs 预测</div>'}
+  </div>`;
+}
+
+function agentRewardHtml(r) {
+  const rw = r.rewards || {};
+  const ctr = rw.ctr || {};
+  const rel = rw.relevance || {};
+  const bc = rw.badcase || {};
+  const per = bc.per_image || {};
+  const hasReward = ctr.score != null || rel.score != null || bc.score != null
+    || (bc.codes || []).length || Object.keys(per).length;
+  if (!hasReward) {
+    return `<div class="agentreward">
+      <div class="agentcolhead"><span class="badge blue">三路 reward</span></div>
+      <span class="gevempty">reward 评估待接入</span>
+      ${r.load_error ? `<div class="gerr" title="${esc(r.load_error)}">产物读取失败</div>` : ''}
+    </div>`;
+  }
+  const relCls = REL_LEVEL_CLASS[rel.label] || '';
+  const relBadge = rel.label ? `<span class="badge ${relCls}">${esc(rel.label)}</span>` : '';
+  const codeStr = (bc.codes || []).map(c => {
+    const n = typeLabel(c);
+    return n && n !== c ? `${c} ${n}` : c;
+  }).join(' · ');
+  const imgKeys = (r.imgs || []).map(x => x.key);
+  const keys = imgKeys.concat(Object.keys(per).filter(k => !imgKeys.includes(k)));
+  const groups = keys.map(k => {
+    let ds = per[k];
+    if (ds == null) ds = [];
+    if (!Array.isArray(ds)) ds = [ds];
+    const body = ds.length
+      ? ds.map(d => `<div class="agentbcitem">${agentDefectHtml(d)}</div>`).join('')
+      : '<span class="agentbcnone">无</span>';
+    return `<div class="agentbcgroup"><span class="agentbcimg">${esc(k)}</span>${body}</div>`;
+  }).join('');
+  return `<div class="agentreward">
+    <div class="agentcolhead"><span class="badge blue">三路 reward</span></div>
+    <div class="agentrwrow"><span class="gwho">CTR</span>
+      <span class="agentrwscore ${agentScoreClass(ctr.score)}">${agentNum(ctr.score)}</span>
+      ${ctr.note ? `<span class="agentrwnote" title="${esc(ctr.note)}">${esc(ctr.note)}</span>` : ''}</div>
+    <div class="agentrwrow"><span class="gwho">相关性</span>
+      <span class="agentrwscore ${agentScoreClass(rel.score)}">${agentNum(rel.score)}</span>${relBadge}</div>
+    <div class="agentrwrow"><span class="gwho">badcase</span>
+      <span class="agentrwscore ${agentScoreClass(bc.score)}">${agentNum(bc.score)}</span>
+      <span class="agentrwnote" title="${esc(codeStr)}">${esc(codeStr)}</span></div>
+    <div class="agentbc">${groups || '<span class="agentbcnone">无逐图缺陷数据</span>'}</div>
+    ${bc.reason ? `<details class="gdetail" style="margin-left:0"><summary>reason</summary><div>${esc(humanizeReason(bc.reason))}</div></details>` : ''}
+    ${bc.error ? `<div class="gerr" title="${esc(bc.error)}">badcase error</div>` : ''}
+  </div>`;
+}
+
+function agentRowHtml(row, idx) {
+  const selected = state.agent.selected || [];
+  const cells = row.cells || {};
+  if (selected.length <= 1) {
+    const r = cells[selected[0]] || Object.values(cells)[0] || row;
+    const imgs = (r.imgs || []).map(agentImgCell).join('');
+    return `<div class="agentcase">
+      ${genLeftHtml(r, idx, false)}
+      ${agentPredHtml(r)}
+      <div class="agentimgs">${imgs || '<div class="gevempty">无生成图</div>'}</div>
+      ${agentRewardHtml(r)}
+    </div>`;
+  }
+  // 多组合并排：左侧网页信息/query/商品图共用，右侧每个 agent×image_gen 组合一行
+  const lanes = selected.map(run => {
+    const r = cells[run];
+    const meta = agentRunMeta(run);
+    const modelTxt = meta.planner_model ? ` · ${esc(agentModelLabel(meta.planner_model))}` : '';
+    const imgs = r ? (r.imgs || []).map(agentImgCell).join('') : '';
+    return `<div class="agentrunrow">
+      <div class="runlane">
+        <div class="runbadge${r ? '' : ' missing'}" title="${esc(run)} · 规划器 ${esc(meta.planner_model || '—')} · 生成 ${esc(meta.gen_model || '—')}">${esc(run)}${modelTxt}</div>
+        ${r ? agentPredHtml(r) : '<div class="gevempty">该 run 无此 case</div>'}
+      </div>
+      <div class="agentimgs">${imgs || '<div class="gevempty">无生成图</div>'}</div>
+      ${r ? agentRewardHtml(r) : '<div class="agentreward"><span class="gevempty">—</span></div>'}
+    </div>`;
+  }).join('');
+  const first = cells[selected.find(x => cells[x])] || row;
+  return `<div class="agentcase multi">
+    ${genLeftHtml(first, idx, false)}
+    <div class="agentruns">${lanes}</div>
+  </div>`;
+}
+
+function agentFilteredRows() {
+  const q = (state.agent.q || '').toLowerCase();
+  if (!q) return state.agent.rows;
+  return state.agent.rows.filter(r => {
+    const p = r.product || {};
+    const cells = r.cells || {};
+    const list = Object.keys(cells).length ? Object.values(cells) : [r];
+    const blob = [r.carousel_id, r.page_url, r.final_url, r.parse_url, r.query, r.query_label,
+      p.name, p.brand, p.industry, (p.category_path || []).join(' '), (p.selling_points || []).join(' ')]
+      .concat(list.map(x => [x.plan, x.status, (x.imgs || []).map(i => i.prompt).join(' '),
+        (x.imgs || []).map(i => (i.ref || []).join(' ')).join(' ')].join(' ')))
+      .join(' ').toLowerCase();
+    return blob.includes(q);
+  });
+}
+
+function agentRunMeta(run) {
+  return (state.agent.runs || []).find(x => x.run === run) || {};
+}
+
+// 产物里存的模型名（未命名友好）→ 展示名
+const AGENT_MODEL_LABEL = { 'qwen3vl8b': 'Qwen3-VL-8B' };
+function agentModelLabel(m) {
+  if (!m) return '';
+  return AGENT_MODEL_LABEL[m] || m;
+}
+
+function renderAgentRunPicker() {
+  const box = document.getElementById('f_agent_runs');
+  if (!box) return;
+  const runs = state.agent.runs || [];
+  const sel = state.agent.selected || [];
+  box.innerHTML = runs.map(x => {
+    const model = x.planner_model ? ` · ${agentModelLabel(x.planner_model)}` : '';
+    return `<span class="runchip${sel.includes(x.run) ? ' on' : ''}" data-run="${esc(x.run)}"
+       title="${esc(x.run)} · 规划器 ${esc(x.planner_model || '—')} · 生成 ${esc(x.gen_model || '—')} · 完成 ${x.done}/${x.total}（点击加入/移出对比）">${esc(x.run)}${esc(model)} (${x.done}/${x.total})</span>`;
+  }).join('');
+}
+
+function renderAgent() {
+  const s = state.agent;
+  const rows = agentFilteredRows();
+  const per = s.per_run || {};
+  const sel = s.selected || [];
+  const runStr = sel.length > 1
+    ? `${sel.length} 个 run 对比：` + sel.map(r => {
+        const m = agentRunMeta(r).planner_model;
+        return `${r}${m ? '（' + agentModelLabel(m) + '）' : ''}`;
+      }).join(' · ')
+    : `run ${sel[0] || '—'}（${agentModelLabel(agentRunMeta(sel[0] || '').planner_model) || '—'}） · 完成 ${s.done || 0}/${s.total || 0}`;
+  const statusStr = Object.entries((sel.length === 1 ? s.status_counts : (per[sel[0]] || {}).status_counts) || {})
+    .map(([k, v]) => `${AGENT_STATUS_LABEL[k] || k} ${v}`).join(' · ');
+  document.getElementById('meta').textContent =
+    `初步生成效果 · ${runStr}${statusStr ? '（' + statusStr + '）' : ''} · 当前显示 ${rows.length}`;
+  document.getElementById('cards').innerHTML = rows.length
+    ? `<div class="genwrap">${rows.map((r, i) => agentRowHtml(r, i + 1)).join('')}</div>`
+    : (s.rows.length
+        ? '<div class="empty">没有匹配的产物，试试调整关键词</div>'
+        : '<div class="empty">还没有 agent baseline 产物</div>');
+  renderAgentRunPicker();
+}
+
+async function loadAgent(force) {
+  if (state.agent.loaded && !force) { renderAgent(); return; }
+  const sel = (state.agent.selected || []).slice();
+  const qs = new URLSearchParams();
+  if (sel.length) qs.set('runs', sel.join(','));
+  qs.set('ts', Date.now());
+  const d = await fetch('/api/agent_baseline?' + qs.toString()).then(x => x.json());
+  const keepQ = state.agent.q;
+  const prevSel = sel;
+  state.agent = Object.assign(state.agent, d, { loaded: true, q: keepQ });
+  const known = new Set((d.runs || []).map(x => x.run));
+  const kept = prevSel.filter(r => known.has(r));
+  state.agent.selected = kept.length ? kept : (d.selected || []).slice();
+  if (state.tab === 'agent_gen') renderAgent();
+}
+
+/* ---------------- rollout group ---------------- */
+function renderRollout() {
+  const cards = document.getElementById('cards');
+  const runs = state.rollout.runs || [];
+  if (!runs.length) {
+    cards.innerHTML = '<div class="empty">还没有 rollout 可视化产物：先跑 code/rl/viz/build_viz.py --run-dir outputs/rl/&lt;run&gt;/&lt;sub&gt;</div>';
+    return;
+  }
+  const cur = state.rollout.run || runs[0].run;
+  const opts = runs.map(r =>
+    `<option value="${esc(r.run)}" ${r.run === cur ? 'selected' : ''}>${esc(r.run)} · ${r.cases_count ?? '?'} case / ${r.step_count ?? '?'} step / G=${r.group_size ?? '?'} · ${esc(r.generated_at || '')}</option>`
+  ).join('');
+  cards.innerHTML = `<div class="rollout-wrap">
+    <div class="rollout-bar">
+      <label for="rolloutRunSel">run</label>
+      <select id="rolloutRunSel">${opts}</select>
+      <span>数据源：outputs/rl/&lt;run&gt;/viz/viz_manifest.json（每个 group = 同一网站+query 的一次采样）</span>
+    </div>
+    <iframe class="rollout-frame" src="/rollout_viz/${encodeURIComponent(cur)}/index.html" loading="lazy"></iframe>
+  </div>`;
+  document.getElementById('rolloutRunSel').addEventListener('change', e => {
+    state.rollout.run = e.target.value;
+    renderRollout();
+  });
+}
+
+async function loadRollout(force) {
+  if (state.rollout.loaded && !force) { renderRollout(); return; }
+  const cards = document.getElementById('cards');
+  cards.innerHTML = '<div class="empty">加载 rollout group 产物…</div>';
+  try {
+    const d = await fetch('/api/rollout_viz_runs').then(x => x.json());
+    state.rollout.runs = d.runs || [];
+    if (!state.rollout.run || !state.rollout.runs.some(r => r.run === state.rollout.run)) {
+      state.rollout.run = state.rollout.runs.length ? state.rollout.runs[0].run : null;
+    }
+    state.rollout.loaded = true;
+  } catch (err) {
+    cards.innerHTML = '<div class="empty">加载失败：' + esc(err && err.message || err) + '</div>';
+    return;
+  }
+  if (state.tab === 'rollout_group') renderRollout();
+}
+
+/* ---------------- tabs / events ---------------- */
+function setTab(tab) {
+  state.tab = tab;
+  document.querySelectorAll('.subtab').forEach(el =>
+    el.classList.toggle('active', el.dataset.tab === tab));
+  document.querySelectorAll('.parse-only').forEach(el =>
+    el.style.display = tab === 'url_parse' ? '' : 'none');
+  document.querySelectorAll('.gen-only').forEach(el =>
+    el.style.display = tab === 'gen_compare' ? '' : 'none');
+  document.querySelectorAll('.agent-only').forEach(el =>
+    el.style.display = tab === 'agent_gen' ? '' : 'none');
+  document.getElementById('pager').style.display = (tab === 'url_parse' || tab === 'rel_test') ? 'flex' : 'none';
+  document.getElementById('q').value = '';
+  document.getElementById('gen_urlq').value = '';
+  state.gen.q = '';
+  state.gen.urlq = '';
+  state.agent.q = '';
+  if (tab === 'feed_pair') {
+    document.getElementById('q').placeholder = '过滤：campaign / 类目 / 国家 / 标题 / 域名…';
+    applyPairFilter();
+  } else if (tab === 'url_parse') {
+    document.getElementById('q').placeholder = '过滤：URL / 商品名 / 品牌 / 类目 / 卖点 / 图片描述…';
+    state.parse.page = 1;
+    loadParse();
+  } else if (tab === 'rel_test') {
+    document.getElementById('q').placeholder = '过滤：carousel id / URL / 商品名 / query…';
+    state.rel.page = 1;
+    loadRelevance();
+  } else if (tab === 'gen_compare') {
+    document.getElementById('q').placeholder = '过滤：URL / 商品名 / query / prompt…';
+    loadGenCompare(true);
+  } else if (tab === 'rollout_group') {
+    document.getElementById('q').placeholder = 'rollout group 页面内自带筛选';
+    loadRollout(true);
+  } else {
+    document.getElementById('q').placeholder = '过滤：URL / 商品名 / query / plan / prompt…';
+    loadAgent(true);
+  }
+}
+
+let urlqTimer = null;
+document.getElementById('gen_urlq').addEventListener('input', () => {
+  clearTimeout(urlqTimer);
+  urlqTimer = setTimeout(() => {
+    state.gen.urlq = document.getElementById('gen_urlq').value.trim();
+    if (state.tab === 'gen_compare') renderGenCompare();
+  }, 250);
+});
+
+document.getElementById('f_agent_runs').addEventListener('click', (e) => {
+  const chip = e.target.closest('.runchip');
+  if (!chip) return;
+  const run = chip.dataset.run;
+  const sel = (state.agent.selected || []).slice();
+  const i = sel.indexOf(run);
+  if (i >= 0) {
+    if (sel.length === 1) return;   // 至少留一个
+    sel.splice(i, 1);
+  } else {
+    sel.push(run);                  // 按点击顺序 = 展示行顺序
+  }
+  state.agent.selected = sel;
+  loadAgent(true);
+});
+
+/* ---------------- dataset tab 拖动排序（顺序存 localStorage） ---------------- */
+(function initTabDrag() {
+  const anyTab = document.querySelector('.subtab');
+  if (!anyTab) return;
+  const bar = anyTab.parentElement;
+  const KEY = 'datavis.subtabOrder';
+  const tabs = () => Array.from(bar.querySelectorAll('.subtab'));
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || '[]');
+    if (Array.isArray(saved) && saved.length) {
+      const byTab = new Map(tabs().map(t => [t.dataset.tab, t]));
+      saved.forEach(k => { const t = byTab.get(k); if (t) bar.appendChild(t); });
+    }
+  } catch (err) { /* 忽略坏数据 */ }
+  tabs().forEach(t => { t.draggable = true; t.title = t.title || '可拖动调整顺序'; });
+  let dragging = null;
+  bar.addEventListener('dragstart', e => {
+    const t = e.target.closest('.subtab');
+    if (!t) return;
+    dragging = t;
+    t.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', t.dataset.tab || ''); } catch (err) {}
+  });
+  bar.addEventListener('dragover', e => {
+    if (!dragging) return;
+    e.preventDefault();
+    const over = e.target.closest('.subtab');
+    tabs().forEach(x => x.classList.toggle('dropzone', !!over && x === over && x !== dragging));
+  });
+  bar.addEventListener('drop', e => {
+    e.preventDefault();
+    const over = e.target.closest('.subtab');
+    if (dragging && over && over !== dragging) {
+      const rect = over.getBoundingClientRect();
+      const after = (e.clientX - rect.left) > rect.width / 2;
+      bar.insertBefore(dragging, after ? over.nextSibling : over);
+    }
+  });
+  bar.addEventListener('dragend', () => {
+    tabs().forEach(x => x.classList.remove('dropzone', 'dragging'));
+    if (dragging) {
+      try { localStorage.setItem(KEY, JSON.stringify(tabs().map(t => t.dataset.tab))); } catch (err) {}
+    }
+    dragging = null;
+  });
+})();
+
+let qTimer = null;
+document.getElementById('q').addEventListener('input', () => {
+  clearTimeout(qTimer);
+  qTimer = setTimeout(() => {
+    if (state.tab === 'feed_pair') {
+      applyPairFilter();
+    } else if (state.tab === 'rel_test') {
+      state.rel.page = 1;
+      loadRelevance();
+    } else if (state.tab === 'gen_compare') {
+      state.gen.q = document.getElementById('q').value.trim();
+      renderGenCompare();
+    } else if (state.tab === 'agent_gen') {
+      state.agent.q = document.getElementById('q').value.trim();
+      renderAgent();
+    } else if (state.tab === 'rollout_group') {
+      /* 关键词过滤在 rollout 子页内部完成 */
+    } else {
+      state.parse.page = 1;
+      loadParse();
+    }
+  }, 250);
+});
+
+document.querySelectorAll('.subtab').forEach(el =>
+  el.addEventListener('click', () => setTab(el.dataset.tab)));
+
+document.getElementById('f_quality').addEventListener('change', () => {
+  state.parse.page = 1;
+  loadParse();
+});
+document.getElementById('f_ptype').addEventListener('change', () => {
+  state.parse.page = 1;
+  loadParse();
+});
+document.getElementById('f_size').addEventListener('change', () => {
+  state.parse.page = 1;
+  loadParse();
+});
+document.getElementById('prevPage').addEventListener('click', () => {
+  const st = state.tab === 'rel_test' ? state.rel : state.parse;
+  const load = state.tab === 'rel_test' ? loadRelevance : loadParse;
+  if (st.page > 1) { st.page--; load(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+});
+document.getElementById('nextPage').addEventListener('click', () => {
+  const st = state.tab === 'rel_test' ? state.rel : state.parse;
+  const load = state.tab === 'rel_test' ? loadRelevance : loadParse;
+  if (st.page < st.pages) { st.page++; load(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+});
+
+document.getElementById('cards').addEventListener('click', e => {
+  if (e.target.tagName === 'IMG') {
+    document.getElementById('zoomImg').src = e.target.src;
+    document.getElementById('zoom').style.display = 'flex';
+  }
+});
+document.getElementById('zoom').addEventListener('click', () => document.getElementById('zoom').style.display = 'none');
+
+loadPairs();
+</script>
+</body>
+</html>

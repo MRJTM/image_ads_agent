@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自检中…</title>
+<style>
+  :root { color-scheme: dark; --bg:#15171c; --bar:#20242c; --line:#333a45; --fg:#e6e9ef; --dim:#8b95a5;
+          --pass:#3ecf8e; --fail:#ff6b6b; --warn:#ffd479; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:20px; background:var(--bg); color:var(--fg);
+    font:14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", monospace; }
+  h1 { font-size:17px; margin:0 0 4px; font-weight:600; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; align-items:baseline; padding:8px 12px; margin-bottom:6px;
+    background:var(--bar); border:1px solid var(--line); border-radius:8px; }
+  .tag { font-weight:700; width:52px; flex:none; }
+  .pass .tag { color:var(--pass); }
+  .fail .tag { color:var(--fail); }
+  .name { min-width:150px; flex:none; }
+  .ms { color:var(--warn); width:76px; flex:none; text-align:right; }
+  .detail { color:var(--dim); word-break:break-all; flex:1; }
+  .fail { border-color:#7a3b3b; }
+  #summary { margin-top:16px; padding:12px; border-radius:8px; border:1px solid var(--line);
+    background:var(--bar); white-space:pre-wrap; word-break:break-all; color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<h1>远程浏览器自检 / Remote Browser Diagnostics</h1>
+<div class="sub">检查公网网关下 HTTP 与 WebSocket 是否可用。结果同时写入 document.title，可直接截图。</div>
+<div id="rows"></div>
+<div id="summary">运行中…</div>
+<script>
+(() => {
+  'use strict';
+  const rowsEl = document.getElementById('rows');
+  const summaryEl = document.getElementById('summary');
+  const results = [];
+
+  function add(name, ok, detail, ms) {
+    results.push({name, ok, detail, ms});
+    const el = document.createElement('div');
+    el.className = 'row ' + (ok ? 'pass' : 'fail');
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = ok ? 'PASS' : 'FAIL';
+    const nm = document.createElement('span'); nm.className = 'name'; nm.textContent = name;
+    const tm = document.createElement('span'); tm.className = 'ms'; tm.textContent = ms == null ? '' : ms + 'ms';
+    const dt = document.createElement('span'); dt.className = 'detail'; dt.textContent = detail || '';
+    el.append(tag, nm, tm, dt);
+    rowsEl.appendChild(el);
+  }
+
+  function finish() {
+    const fails = results.filter(r => !r.ok);
+    const head = (fails.length ? 'DIAG FAIL(' + fails.length + ')' : 'DIAG PASS');
+    document.title = head + ' | ' + results.map(r => r.name + '=' + (r.ok ? 'PASS' : 'FAIL')).join(' | ');
+    summaryEl.textContent = results.map(r =>
+      (r.ok ? 'PASS' : 'FAIL') + '\t' + r.name + '\t' + (r.ms == null ? '' : r.ms + 'ms') + '\t' + (r.detail || '')
+    ).join('\n') + '\n\n' + document.title;
+  }
+
+  async function checkStatus() {
+    const t0 = performance.now();
+    try {
+      const r = await fetch('/api/status', {cache: 'no-store'});
+      const ms = Math.round(performance.now() - t0);
+      let j = null; try { j = await r.json(); } catch (e) {}
+      add('HTTP /api/status', r.status === 200 && !!j,
+        'HTTP ' + r.status + (j ? ', frames=' + j.frames + ', tabs=' + (j.tabs || []).length : ''),
+        ms);
+    } catch (e) {
+      add('HTTP /api/status', false, '请求失败: ' + (e && e.message || e),
+        Math.round(performance.now() - t0));
+    }
+  }
+
+  function checkWS() {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const url = proto + '://' + location.host + '/ws';
+      let ws = null, settled = false;
+      const done = (ok, detail) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { if (ws) ws.close(); } catch (e) {}
+        add('WS /ws 首帧', ok, detail, Math.round(performance.now() - t0));
+        resolve();
+      };
+      const timer = setTimeout(() => done(false, '3 秒内未收到二进制帧 (' + url + ')'), 3000);
+      try {
+        ws = new WebSocket(url);
+      } catch (e) {
+        done(false, '创建失败: ' + (e && e.message || e));
+        return;
+      }
+      ws.binaryType = 'arraybuffer';
+      ws.onerror = () => {};
+      ws.onclose = (e) => done(false, '连接关闭 code=' + e.code + ' (' + url + ')');
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') return;   // initial status JSON
+        const bytes = ev.data.byteLength || ev.data.size || 0;
+        done(bytes > 1000, '首帧 ' + bytes + ' 字节' + (bytes > 1000 ? '' : ' (疑似非图像)'));
+      };
+    });
+  }
+
+  async function main() {
+    add('location.protocol', true, location.protocol, null);
+    add('window.isSecureContext', true, String(window.isSecureContext), null);
+    add('location.host', true, location.host, null);
+    await checkStatus();
+    await checkWS();
+    finish();
+  }
+
+  main().catch((e) => {
+    add('自检异常', false, String(e && e.stack || e), null);
+    finish();
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+# Resumable GRPO training: 1 node x 8xH100.
+#
+# Entrypoint -> code/rl/scripts/entry_grpo_debug.sh (GRPO_TRAIN=1) -> code/rl/train.py.
+# train.py shells out to run_debug.py one step at a time (--max-steps 1) and
+# threads the LoRA adapter forward; train_state.json + train_summary.json land
+# in outputs/rl/<RUN_NAME>/ on the shared bytenas volume.
+#
+# Prepared only -- never submit this from an agent session.
+caption: 'quota_probe_2gpu_small'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'quota_probe_2gpu_small'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 16
+          gpu: 2
+          gpuv: "H100-SXM-80GB"
+          memory: 120000
+          name: worker
+          num: 1
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    nvidia-smi; echo PROBE_OK $(date -u); sleep 30
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+
+    # --- launcher selection ---------------------------------------------
+    GRPO_TRAIN: "1"                 # entry_grpo_debug.sh -> code/rl/train.py
+    GRPO_CONFIG: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/rl/configs/grpo_train.yaml
+    MODE: "train"
+    RUN_NAME: "grpo_smoke_2gpu_20261123"
+    RESUME: "0"                     # 续训改 "1"（RUN_NAME 必须指向上次目录）
+
+    # --- 规模：由提交者覆盖（这里只是冒烟占位）--------------------------
+    PLAN_SCOPE: smoke
+    CASES: "4"                      # 由提交者覆盖（4=冒烟；"0"=全量 100 case=1 epoch）
+    MAX_STEPS: "2"
+    CASES_PER_STEP: "0"             # 0=自动（epoch 默认 4 cases/step）
+    CASES_FILE: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+
+    # --- GRPO ------------------------------------------------------------
+    GROUP_SIZE: "4"
+    IMGS_PER_PLAN: "2"
+    SEED: "20261123"
+    LR: "1.0e-6"
+    CLIP: "0.2"
+    TEMPERATURE: "1.0"
+    TOP_P: "0.95"
+    SAVE_EVERY: "5"
+
+    # --- 卡布局 / 并行度 -------------------------------------------------
+    GPU_PLAN: "0:policy,1:flux"
+    FLUX_REPLICAS: auto
+    FLUX_MODEL: flux-3-klein
+    FLUX_STEPS: "16"
+    POLICY_BATCH: "4"
+    CASE_BATCH: "2"
+    POLICY_LOGPROB_BATCH: "1"
+    POLICY_LOGPROB_CHUNK: "0"
+
+    # --- staging（bytenas FUSE 单流仅 ~3.5MB/s，先并行拷到本地盘）--------
+    STAGE_ROOT: /tmp
+    STREAMS: "24"
+    CHUNKS: "4"
+    HEARTBEAT: "on"                 # 加载/拷贝期防平台按低 SM 回收
+
+    # flux 与 policy 解释器都需要（见 code/rl/ENV.md）
+    TVM_FFI_DISABLE_TORCH_C_DLPACK: "1"
+namespace: /user/caozhijie.07

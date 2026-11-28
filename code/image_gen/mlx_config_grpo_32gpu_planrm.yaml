@@ -1,0 +1,131 @@
+# GRPO plan-only reward: 4 nodes x 8xH100 = 32 cards, synchronous data parallel.
+#
+# Clone of mlx_config_grpo_32gpu_v9.yaml with ONE behavioural change:
+#   REWARD_MODE=plan_rm  ->  the reward is a plan-level CTR reward model that
+#   reads (plan text + per-image prompts + case fields) and never renders an
+#   image.  No FLUX worker is started on any card (run_debug sets --no-flux
+#   automatically), so a step is policy sampling + one RM forward (~20s).
+#
+# Entrypoint -> code/rl/scripts/entry_grpo_debug.sh (NUM_NODES=4 branch).
+# Every pod runs ONE long-lived code/rl/run_debug.py on its own case shard
+# (case_index % 4 == rank); ranks come from outputs/rl/<RUN>/nodes/*.json.
+# LoRA weights are averaged (FedAvg) every SYNC_EVERY steps via
+# outputs/rl/<RUN>/sync/stepNNN/{rankR,merged}/ on the shared bytenas volume.
+#
+# Card use per node: GPU0 = policy; GPU7 = dedicated vLLM; GPU1..6 idle because
+# there is no image model to run (see PLAN_RM_PAD_IDLE below).
+caption: 'grpo_rl_32gpu_planrm'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'grpo_rl_32gpu_planrm'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 96
+          gpu: 8
+          gpuv: "H100-SXM-80GB"
+          memory: 400000
+          name: worker
+          num: 4
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/rl/scripts/entry_grpo_debug.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+
+    # --- launcher selection ---------------------------------------------
+    MODE: "train"
+    RUN_NAME: "grpo_rl_32gpu_planrm_20261125"
+    NUM_NODES: "4"
+    SYNC_EVERY: "20"                # 每 20 步做一次 4-rank LoRA 等权平均
+    RANK_TIMEOUT: "300"
+    SYNC_TIMEOUT: "600"
+
+    # --- 规模 -------------------------------------------------------------
+    # 训练集 26,394 case；每 rank 分片 6,599 case；每步 2 case（全局 8）。
+    # 3,300 步 = 每 rank 一个完整 epoch。
+    CASES: "0"
+    MAX_STEPS: "3300"
+    CASES_PER_STEP: "2"
+    LIMIT_CASES: "0"
+    CASES_FILE: outputs/rl/_dataset_cache/train_cases.json
+
+    # --- GRPO ------------------------------------------------------------
+    GROUP_SIZE: "16"
+    IMGS_PER_PLAN: "2"
+    SEED: "20261123"
+    LR: "3.0e-5"
+    CLIP: "0.2"
+    TEMPERATURE: "1.0"
+    TOP_P: "0.95"
+    SAVE_EVERY: "5"
+
+    # --- reward：plan-only CTR RM（不跑 FLUX）-----------------------------
+    REWARD_MODE: "plan_rm"
+    PLAN_RM_CKPT: outputs/20261125_022602_plan_ctr20_adapter/ckpt.pt
+    PLAN_RM_DEVICE: "cuda:0"
+    # GPU1..6 没有图像模型可跑；不垫高 SM 会被平台按「滚动 2h <35%」回收。
+    # opt-in：只有本 yaml 打开；默认训练路径不受影响。
+    PLAN_RM_PAD_IDLE: "1"
+
+    # --- 卡布局 / 并行度（每个节点同一套本地布局）-------------------------
+    GPU_PLAN: "0:policy,7:vllm,1-6:flux"
+    VLLM_GPU: "7"
+    FLUX_REPLICAS: "6"              # plan_rm 下不会实例化，只为让 gpu-plan 解析稳定
+    FLUX_MODEL: flux-3-klein
+    FLUX_STEPS: "8"
+    POLICY_BATCH: "4"
+    POLICY_GRAD_CKPT: "1"
+    SCORE_CLIP_DEVICE: "cuda:0"
+    CASE_BATCH: "1"
+    POLICY_LOGPROB_BATCH: "1"
+    POLICY_LOGPROB_CHUNK: "0"
+    ROLLOUT_BACKEND: "vllm"
+
+    # --- staging（bytenas FUSE 单流仅 ~3.5MB/s，先并行拷到本地盘）--------
+    STAGE_ROOT: /tmp
+    STREAMS: "24"
+    CHUNKS: "4"
+    # plan_rm 不需要 klein 权重：把 staging 目标指到源目录即可跳过 41G 拷贝
+    # （entry 检测 dst == src 时直接 STAGE_SKIP）。
+    KLEIN_STAGE: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/models/Flux/flux-3-image-klein
+    KLEIN_STAGE_TIMEOUT: "1800"
+    HEARTBEAT: "on"
+
+    # --- vLLM（云盘 venv：pod 上没有 /mnt/local/localcache00）-------------
+    VLLM_PY: /mnt/bn/genai-global-apply-ml/zhijie/envs/venv_vllm2_pod/bin/python
+    VLLM_PORT: "8127"
+    VLLM_ENFORCE_EAGER: "0"
+    VLLM_READY_TIMEOUT: "900"         # CUDA graphs：gen 19.1s -> 4.4s
+    VLLM_GPU_UTIL: "0.55"            # 独占卡，40G 权重+KV
+    VLLM_MAX_SECONDS: "259200"      # 3 天；引擎活不过训练会导致 rollout 崩
+    VLLM_MODEL: "/tmp/qwen3vl8b"    # entry 已把 qwen stage 到本地 /tmp
+
+    # flux 与 policy 解释器都需要（见 code/rl/ENV.md）
+    TVM_FFI_DISABLE_TORCH_C_DLPACK: "1"
+namespace: /user/caozhijie.07

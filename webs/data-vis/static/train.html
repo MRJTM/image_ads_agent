@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ImageAdsAgent · 图文广告生成与评测平台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+         background: #f0f2f5; color: #1f2329; }
+  header { position: sticky; top: 0; z-index: 10; background: #fff; padding: 10px 16px 0; box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .hrow { display: flex; align-items: baseline; gap: 14px; }
+  h1 { font-size: 16px; margin: 0 0 8px; }
+  .meta { color: #646a73; font-size: 12px; }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 7px 16px; text-decoration: none; color: #646a73; border-radius: 6px 6px 0 0; }
+  nav a.active { background: #f0f2f5; color: #1f2329; font-weight: 600; }
+  .toolbar { display: flex; gap: 12px; align-items: center; padding: 12px 16px 4px; flex-wrap: wrap; }
+  .toolbar label { display: inline-flex; align-items: center; gap: 6px; color: #646a73; font-size: 12px; }
+  select { border: 1px solid #d0d3d6; border-radius: 6px; padding: 4px 8px; font-size: 12px; background: #fff; color: #1f2329; }
+  button { border: 1px solid #d0d3d6; background: #fff; border-radius: 6px; padding: 4px 12px; font-size: 12px; cursor: pointer; color: #1f2329; }
+  button:hover { background: #f2f3f5; }
+  .badge { display: inline-block; border-radius: 10px; padding: 1px 10px; font-size: 12px; white-space: nowrap; }
+  .badge.running { background: #e8f7ee; color: #0d9a55; font-weight: 600; }
+  .badge.stopped { background: #f2f3f5; color: #86909c; }
+  .badge.idle { background: #fdecec; color: #d93026; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; padding: 10px 16px; }
+  .tile { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .tile .k { color: #646a73; font-size: 12px; }
+  .tile .v { font-size: 20px; font-weight: 600; margin-top: 2px; word-break: break-all; }
+  .tile .v.small { font-size: 14px; font-weight: 500; }
+  .charts { padding: 0 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: #fff; border-radius: 8px; padding: 12px 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .ct { font-size: 14px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .ct .sub { font-weight: 400; color: #8f959e; font-size: 12px; }
+  .chart svg { display: block; width: 100%; height: auto; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 12px; color: #41464d; }
+  .legend .li { display: inline-flex; align-items: center; gap: 5px; }
+  .legend .sw { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .legend .sw.band { height: 9px; opacity: .3; }
+  .nodata { color: #8f959e; text-align: center; padding: 32px; }
+  .empty { text-align: center; color: #8f959e; padding: 48px; }
+  .err { color: #d93026; }
+  .rangewrap.hide { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <div class="hrow">
+    <h1>ImageAdsAgent · 图文广告生成与评测平台</h1>
+    <span class="meta" id="hint">每 10 秒自动刷新</span>
+  </div>
+  <nav>
+    <a href="/">Dataset</a>
+    <a href="/experiments">实验</a>
+    <a href="/train" class="active">训练指标</a>
+  </nav>
+</header>
+
+<div class="toolbar">
+  <label>run <select id="runSel"></select></label>
+  <label class="rangewrap" id="rankWrap">rank <select id="rankSel"></select></label>
+  <button id="refreshBtn">立即刷新</button>
+  <span class="badge" id="statusBadge"></span>
+  <span class="meta" id="updated"></span>
+</div>
+
+<div class="tiles" id="tiles"></div>
+<div class="charts" id="charts"><div class="empty">加载中…</div></div>
+
+<script>
+"use strict";
+
+const F = {
+  step: ["step"],
+  reward: ["mean_reward", "reward_mean", "reward"],
+  std: ["std_reward", "reward_std", "reward_std_dev", "std"],
+  gen: ["gen_seconds"],
+  flux: ["flux_seconds"],
+  ctr: ["ctr_seconds"],
+  drain: ["drain_seconds"],
+  total: ["step_seconds", "wall_seconds"],
+  sync: ["sync_seconds", "sync_s", "fedavg_seconds", "sync_wait_seconds"],
+  parseFail: ["parse_fail_rate", "parse_fail"],
+  dup: ["dup_rate", "duplicate_rate"],
+  planTokens: ["plan_tokens_mean", "plan_tokens", "plan_token_mean"],
+  lora: ["lora_norm_after", "lora_norm", "lora_norm_before", "lora_delta"],
+  kl: ["kl"],
+  ratio: ["ratio_mean"],
+  loss: ["loss"],
+  lr: ["lr", "learning_rate"],
+};
+
+const state = {
+  run: null,
+  rankMode: "mean",
+  runs: [],
+  records: [],
+  timer: null,
+  lastSig: "",
+  metaByRun: {},
+};
+
+function pick(rec, keys) {
+  for (const k of keys) {
+    const v = rec[k];
+    if (typeof v === "number" && isFinite(v)) return v;
+  }
+  return null;
+}
+function hasAny(records, keys) {
+  return records.some(r => pick(r, keys) !== null);
+}
+function fmt(v, digits) {
+  if (v === null || v === undefined || !isFinite(v)) return "–";
+  const a = Math.abs(v);
+  if (digits !== undefined) return v.toFixed(digits);
+  if (a >= 1000) return v.toFixed(0);
+  if (a >= 100) return v.toFixed(1);
+  if (a >= 10) return v.toFixed(1);
+  if (a >= 1) return v.toFixed(2);
+  return v.toFixed(3);
+}
+function fmtAge(sec) {
+  if (sec === null || sec === undefined || !isFinite(sec)) return "–";
+  sec = Math.max(0, Math.round(sec));
+  if (sec < 60) return sec + "s 前";
+  if (sec < 3600) return Math.floor(sec / 60) + "m " + (sec % 60) + "s 前";
+  return Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m 前";
+}
+
+/* ---------- 多 rank 聚合 ---------- */
+function aggregate(records, rankMode) {
+  if (!records.length) return [];
+  if (rankMode === "mean") {
+    const byStep = new Map();
+    for (const r of records) {
+      const key = (typeof r.step === "number") ? r.step : "_" + String(r.step);
+      let g = byStep.get(key);
+      if (!g) { g = { _n: 0, _sums: {}, _step: r.step }; byStep.set(key, g); }
+      g._n += 1;
+      for (const k in r) {
+        const v = r[k];
+        if (typeof v === "number" && isFinite(v)) g._sums[k] = (g._sums[k] || 0) + v;
+      }
+    }
+    const out = [];
+    for (const g of byStep.values()) {
+      const rec = {};
+      if (typeof g._step === "number") rec.step = g._step;
+      for (const k in g._sums) rec[k] = g._sums[k] / g._n;
+      rec._ranks = g._n;
+      out.push(rec);
+    }
+    return sortByStep(out);
+  }
+  const want = Number(rankMode);
+  const filtered = records.filter(r => r._rank === want);
+  // 单 rank 也可能同 step 多行，保留最后一条
+  const byStep = new Map();
+  for (const r of filtered) {
+    const key = (typeof r.step === "number") ? r.step : "_" + String(r.step);
+    byStep.set(key, r);
+  }
+  return sortByStep([...byStep.values()]);
+}
+function sortByStep(arr) {
+  return arr.sort((a, b) => {
+    const x = typeof a.step === "number" ? a.step : Infinity;
+    const y = typeof b.step === "number" ? b.step : Infinity;
+    return x - y;
+  });
+}
+
+/* ---------- 轻量 SVG 折线 / 堆叠柱 / 阴影带 ---------- */
+function niceDomain(vals, zeroBase) {
+  let mn = Infinity, mx = -Infinity;
+  for (const v of vals) { if (typeof v === "number" && isFinite(v)) { if (v < mn) mn = v; if (v > mx) mx = v; } }
+  if (mn === Infinity) { mn = 0; mx = 1; }
+  if (zeroBase) { mn = Math.min(0, mn); mx = Math.max(0, mx); }
+  if (mn === mx) { mx = mn + (mn === 0 ? 1 : Math.abs(mn) * 0.1); }
+  const pad = (mx - mn) * 0.08;
+  return [zeroBase ? Math.min(0, mn) : mn - pad, mx + pad];
+}
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+function svgChart(cfg) {
+  const n = cfg.x.length;
+  if (!n) return '<div class="nodata">暂无数据</div>';
+  const W = 1000, H = cfg.height || 250;
+  const rightAxis = cfg.series.some(s => s.axis === "right");
+  const m = { l: 62, r: rightAxis ? 62 : 18, t: 14, b: 34 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const xp = i => m.l + (n === 1 ? pw / 2 : pw * i / (n - 1));
+
+  // 左轴定义域：堆叠柱需按每个 x 求和
+  let lvals = [];
+  if (cfg.stack) {
+    for (let i = 0; i < n; i++) {
+      let s = 0;
+      for (const se of cfg.series) {
+        if (se.axis === "right" || se.type === "band") continue;
+        if (se.type === "bar") { const v = se.data[i]; if (typeof v === "number") s += v; }
+      }
+      lvals.push(s);
+    }
+  }
+  for (const se of cfg.series) {
+    if (se.axis === "right") continue;
+    if (se.type === "band") {
+      (se.hi || []).forEach(v => lvals.push(v));
+      (se.lo || []).forEach(v => lvals.push(v));
+    } else {
+      se.data.forEach(v => lvals.push(v));
+    }
+  }
+  const rvals = [];
+  for (const se of cfg.series) {
+    if (se.axis !== "right") continue;
+    se.data.forEach(v => rvals.push(v));
+  }
+  const [lmin, lmax] = niceDomain(lvals, !!cfg.zeroBase);
+  const ly = v => m.t + ph - (v - lmin) / (lmax - lmin || 1) * ph;
+  let rmin = 0, rmax = 1;
+  if (rvals.length) { const d = niceDomain(rvals, false); rmin = d[0]; rmax = d[1]; }
+  const ry = v => m.t + ph - (v - rmin) / (rmax - rmin || 1) * ph;
+  // 轴刻度按取值范围自适应小数位（LoRA norm 这类小范围要更多位）
+  const decimalsFor = span => Math.max(0, Math.min(6, Math.ceil(-Math.log10(span || 1)) + 1));
+  const lDec = decimalsFor(lmax - lmin), rDec = decimalsFor(rmax - rmin);
+  const tickTxt = (v, dec) => isFinite(v) ? v.toFixed(dec) : "–";
+
+  const parts = [];
+  parts.push(`<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img">`);
+
+  // 横向网格 + 左轴刻度
+  const TICKS = 5;
+  for (let t = 0; t <= TICKS; t++) {
+    const val = lmin + (lmax - lmin) * t / TICKS;
+    const y = ly(val);
+    parts.push(`<line x1="${m.l}" y1="${y.toFixed(1)}" x2="${W - m.r}" y2="${y.toFixed(1)}" stroke="#eef0f2" stroke-width="1"/>`);
+    parts.push(`<text x="${m.l - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#8f959e">${esc(tickTxt(val, lDec))}</text>`);
+  }
+  if (rightAxis) {
+    for (let t = 0; t <= TICKS; t++) {
+      const val = rmin + (rmax - rmin) * t / TICKS;
+      const y = ry(val);
+      parts.push(`<text x="${W - m.r + 7}" y="${(y + 4).toFixed(1)}" text-anchor="start" font-size="11" fill="#8f959e">${esc(tickTxt(val, rDec))}</text>`);
+    }
+  }
+  // 轴
+  parts.push(`<line x1="${m.l}" y1="${m.t}" x2="${m.l}" y2="${m.t + ph}" stroke="#c9cdd4" stroke-width="1"/>`);
+  parts.push(`<line x1="${m.l}" y1="${m.t + ph}" x2="${W - m.r}" y2="${m.t + ph}" stroke="#c9cdd4" stroke-width="1"/>`);
+
+  // x 轴刻度
+  const k = Math.min(n, 9);
+  const seen = new Set();
+  for (let j = 0; j < k; j++) {
+    const idx = Math.round(j * (n - 1) / Math.max(1, k - 1));
+    if (seen.has(idx)) continue;
+    seen.add(idx);
+    const label = typeof cfg.x[idx] === "number" ? cfg.x[idx] : idx;
+    parts.push(`<text x="${xp(idx).toFixed(1)}" y="${m.t + ph + 18}" text-anchor="middle" font-size="11" fill="#8f959e">${esc(label)}</text>`);
+  }
+
+  // 阴影带（先画，位于折线下面）
+  for (const se of cfg.series) {
+    if (se.type !== "band") continue;
+    const pts = [];
+    const idxOk = [];
+    for (let i = 0; i < n; i++) {
+      const hi = se.hi[i], lo = se.lo[i];
+      if (typeof hi === "number" && typeof lo === "number" && isFinite(hi) && isFinite(lo)) idxOk.push(i);
+    }
+    if (!idxOk.length) continue;
+    for (const i of idxOk) pts.push(`${xp(i).toFixed(1)},${ly(se.hi[i]).toFixed(1)}`);
+    for (let j = idxOk.length - 1; j >= 0; j--) { const i = idxOk[j]; pts.push(`${xp(i).toFixed(1)},${ly(se.lo[i]).toFixed(1)}`); }
+    parts.push(`<polygon points="${pts.join(" ")}" fill="${se.color}" opacity="0.16" stroke="none"/>`);
+  }
+
+  // 堆叠柱
+  if (cfg.stack) {
+    const bw = Math.max(2, Math.min(28, pw / Math.max(1, n) * 0.72));
+    const base = ly(Math.max(0, lmin));
+    for (let i = 0; i < n; i++) {
+      let cum = 0;
+      for (const se of cfg.series) {
+        if (se.axis === "right" || se.type !== "bar") continue;
+        const v = se.data[i];
+        if (typeof v !== "number" || !isFinite(v)) continue;
+        const y0 = ly(cum), y1 = ly(cum + v);
+        const top = Math.min(y0, y1), h = Math.max(0, Math.abs(y1 - y0));
+        parts.push(`<rect x="${(xp(i) - bw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" fill="${se.color}"><title>step ${esc(cfg.x[i])} · ${esc(se.name)}: ${esc(fmt(v))}</title></rect>`);
+        cum += v;
+      }
+    }
+  }
+
+  // 折线
+  for (const se of cfg.series) {
+    if (se.type !== "line") continue;
+    const yy = se.axis === "right" ? ry : ly;
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const v = se.data[i];
+      if (typeof v === "number" && isFinite(v)) pts.push(`${xp(i).toFixed(1)},${yy(v).toFixed(1)}`);
+    }
+    if (!pts.length) continue;
+    parts.push(`<polyline points="${pts.join(" ")}" fill="none" stroke="${se.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`);
+  }
+
+  // 数据点 + 原生 tooltip
+  for (const se of cfg.series) {
+    if (se.type === "band") continue;
+    const yy = se.axis === "right" ? ry : ly;
+    for (let i = 0; i < n; i++) {
+      const v = se.data[i];
+      if (typeof v !== "number" || !isFinite(v)) continue;
+      parts.push(`<circle cx="${xp(i).toFixed(1)}" cy="${yy(v).toFixed(1)}" r="2.2" fill="${se.color}"><title>step ${esc(cfg.x[i])} · ${esc(se.name)}: ${esc(fmt(v))}</title></circle>`);
+    }
+  }
+
+  parts.push("</svg>");
+  return parts.join("");
+}
+
+function legendHTML(series) {
+  const items = series.map(se => {
+    const cls = se.type === "band" ? "sw band" : "sw";
+    const axis = se.axis === "right" ? "（右轴）" : "";
+    return `<span class="li"><span class="${cls}" style="background:${se.color}"></span>${esc(se.name)}${axis}</span>`;
+  });
+  return `<div class="legend">${items.join("")}</div>`;
+}
+
+/* ---------- 图表组装 ---------- */
+const C = {
+  reward: "#3370ff", band: "#3370ff",
+  gen: "#3370ff", flux: "#ff8800", ctr: "#00b42a", drain: "#86909c",
+  total: "#1f2329", sync: "#722ed1",
+  parseFail: "#d93026", dup: "#ff8800", planTokens: "#00b42a",
+  lora: "#0fc6c2",
+  loss: "#d93026", lr: "#722ed1", kl: "#3370ff", ratio: "#00b42a",
+};
+
+function buildCharts(recs) {
+  const charts = [];
+  const xs = recs.map((r, i) => typeof r.step === "number" ? r.step : i);
+  const col = keys => recs.map(r => pick(r, keys));
+
+  // 1) reward 均值 ± 组内 std
+  if (hasAny(recs, F.reward)) {
+    const mean = col(F.reward), std = col(F.std);
+    const series = [];
+    if (std.some(v => v !== null)) {
+      const hi = mean.map((m, i) => (m !== null && std[i] !== null) ? m + std[i] : null);
+      const lo = mean.map((m, i) => (m !== null && std[i] !== null) ? m - std[i] : null);
+      series.push({ name: "组内 std", color: C.band, type: "band", axis: "left", hi, lo });
+    }
+    series.push({ name: "reward 均值", color: C.reward, type: "line", axis: "left", data: mean });
+    charts.push(card("Reward（每步均值 ± 组内 std）", "阴影为 ±1 标准差", svgChart({ x: xs, series, height: 260 }), legendHTML(series)));
+  }
+
+  // 1b) Loss & Learning Rate
+  const optSeries = [];
+  if (hasAny(recs, F.loss)) optSeries.push({ name: "loss", color: C.loss, type: "line", axis: "left", data: col(F.loss) });
+  if (hasAny(recs, F.lr)) optSeries.push({ name: "learning_rate", color: C.lr, type: "line", axis: "right", data: col(F.lr) });
+  if (optSeries.length) {
+    charts.push(card("Loss & Learning Rate", "loss（左轴）· learning_rate（右轴）", svgChart({ x: xs, series: optSeries, height: 240 }), legendHTML(optSeries)));
+  }
+
+  // 2) step_seconds 分解（堆叠柱 + 总耗时线）
+  const timeKeys = [["gen", F.gen, C.gen], ["flux", F.flux, C.flux], ["ctr", F.ctr, C.ctr], ["drain", F.drain, C.drain]];
+  const timeSeries = [];
+  for (const [name, keys, color] of timeKeys) {
+    if (hasAny(recs, keys)) timeSeries.push({ name, color, type: "bar", axis: "left", data: col(keys) });
+  }
+  if (timeSeries.length) {
+    const total = col(F.total);
+    if (total.some(v => v !== null)) timeSeries.push({ name: "总耗时", color: C.total, type: "line", axis: "left", data: total });
+    charts.push(card("step_seconds 分解（gen / flux / ctr / drain）", "堆叠柱为各阶段耗时，折线为每步总耗时", svgChart({ x: xs, series: timeSeries, stack: true, zeroBase: true, height: 260 }), legendHTML(timeSeries)));
+  }
+
+  // 3) sync_seconds（多节点 FedAvg 开销）
+  if (hasAny(recs, F.sync)) {
+    const s = [{ name: "sync_seconds", color: C.sync, type: "line", axis: "left", data: col(F.sync) }];
+    charts.push(card("sync_seconds（多节点同步开销）", "FedAvg / 参数同步耗时", svgChart({ x: xs, series: s, zeroBase: true, height: 200 }), legendHTML(s)));
+  }
+
+  // 4) reward hacking 监控：parse_fail / dup_rate（左）+ plan_tokens（右）
+  const hackSeries = [];
+  if (hasAny(recs, F.parseFail)) hackSeries.push({ name: "parse_fail_rate", color: C.parseFail, type: "line", axis: "left", data: col(F.parseFail) });
+  if (hasAny(recs, F.dup)) hackSeries.push({ name: "dup_rate", color: C.dup, type: "line", axis: "left", data: col(F.dup) });
+  if (hasAny(recs, F.planTokens)) hackSeries.push({ name: "plan_tokens（右轴）", color: C.planTokens, type: "line", axis: "right", data: col(F.planTokens) });
+  if (hackSeries.length) {
+    charts.push(card("Reward hacking 监控", "parse_fail_rate / dup_rate（左轴）· plan_tokens 均值（右轴）", svgChart({ x: xs, series: hackSeries, zeroBase: true, height: 240 }), legendHTML(hackSeries)));
+  }
+
+  // 5) LoRA norm
+  if (hasAny(recs, F.lora)) {
+    const s = [{ name: "LoRA norm", color: C.lora, type: "line", axis: "left", data: col(F.lora) }];
+    charts.push(card("LoRA norm", "训练后 adapter 权重范数", svgChart({ x: xs, series: s, height: 200 }), legendHTML(s)));
+  }
+
+  // 6) KL & Policy Ratio
+  const klSeries = [];
+  if (hasAny(recs, F.kl)) klSeries.push({ name: "KL", color: C.kl, type: "line", axis: "left", data: col(F.kl) });
+  if (hasAny(recs, F.ratio)) klSeries.push({ name: "ratio_mean", color: C.ratio, type: "line", axis: "right", data: col(F.ratio) });
+  if (klSeries.length) {
+    charts.push(card("KL 散度 & Policy Ratio", "KL（左轴）· ratio_mean（右轴）", svgChart({ x: xs, series: klSeries, height: 220 }), legendHTML(klSeries)));
+  }
+
+  if (!charts.length) return '<div class="empty">该 run 暂无可绘制的指标</div>';
+  return charts.join("");
+}
+
+function card(title, sub, svg, legend) {
+  return `<div class="card chart"><div class="ct">${esc(title)}${sub ? `<span class="sub">${esc(sub)}</span>` : ""}</div>${svg}${legend || ""}</div>`;
+}
+
+/* ---------- 顶部概览 ---------- */
+function renderTiles(recs) {
+  const meta = state.metaByRun[state.run] || {};
+  const last = recs.length ? recs[recs.length - 1] : null;
+  const status = meta.status || "stopped";
+  const statusText = status === "running" ? "运行中" : "疑似停";
+  const rankCount = meta.rank_count || (state.runs.find(r => r.run === state.run) || {}).rank_count || 1;
+  const steps = meta.steps !== undefined ? meta.steps : recs.length;
+  const reward = last ? pick(last, F.reward) : null;
+  const pf = last ? pick(last, F.parseFail) : null;
+  const tiles = [
+    ["run", `<div class="v small">${esc(state.run || "–")}</div>`],
+    ["状态", `<div class="v small"><span class="badge ${status}">${statusText}</span> <span class="meta">${esc(fmtAge(meta.age_seconds))}</span></div>`],
+    ["rank 数", `<div class="v">${rankCount}</div>`],
+    ["已完成步数", `<div class="v">${steps}${meta.latest_step !== undefined && meta.latest_step !== null ? `<span class="meta"> · 最新 step ${meta.latest_step}</span>` : ""}</div>`],
+    ["最新 reward", `<div class="v">${fmt(reward)}</div>`],
+    ["最新 parse_fail", `<div class="v">${fmt(pf)}</div>`],
+  ];
+  document.getElementById("tiles").innerHTML = tiles.map(([k, v]) => `<div class="tile"><div class="k">${esc(k)}</div>${v}</div>`).join("");
+  const badge = document.getElementById("statusBadge");
+  badge.className = "badge " + (status === "running" ? "running" : (meta.age_seconds != null && meta.age_seconds > 3600 ? "idle" : "stopped"));
+  badge.textContent = (status === "running" ? "运行中" : "疑似停") + (meta.updated ? " · 更新于 " + meta.updated : "");
+}
+
+/* ---------- 数据加载 ---------- */
+async function fetchJSON(url) {
+  const resp = await fetch(url, { cache: "no-store" });
+  if (!resp.ok) throw new Error(url + " -> HTTP " + resp.status);
+  return resp.json();
+}
+
+async function loadRuns() {
+  const data = await fetchJSON("/api/train/runs");
+  state.runs = data.runs || [];
+  state.metaByRun = {};
+  for (const r of state.runs) state.metaByRun[r.run] = r;
+
+  const sel = document.getElementById("runSel");
+  if (!state.runs.length) {
+    sel.innerHTML = '<option value="">（没有发现 run）</option>';
+    return;
+  }
+  const urlRun = new URLSearchParams(location.search).get("run");
+  if (urlRun && state.runs.some(r => r.run === urlRun)) state.run = urlRun;
+  else if (!state.run || !state.runs.some(r => r.run === state.run)) state.run = state.runs[0].run;
+  sel.innerHTML = state.runs.map(r => {
+    const tag = r.status === "running" ? "● " : "○ ";
+    return `<option value="${esc(r.run)}"${r.run === state.run ? " selected" : ""}>${tag}${esc(r.run)}（${r.steps} 步${r.rank_count > 1 ? " · " + r.rank_count + " rank" : ""}）</option>`;
+  }).join("");
+}
+
+async function loadMetrics() {
+  if (!state.run) return;
+  const data = await fetchJSON(`/api/train/metrics?run=${encodeURIComponent(state.run)}&limit=500`);
+  state.records = data.records || [];
+}
+
+function buildRankSelect() {
+  const wrap = document.getElementById("rankWrap");
+  const sel = document.getElementById("rankSel");
+  const meta = state.metaByRun[state.run] || {};
+  const ranks = meta.ranks && meta.ranks.length ? meta.ranks : [0];
+  const multi = ranks.length > 1 || state.records.some(r => r._rank !== 0);
+  if (!multi) { wrap.classList.add("hide"); state.rankMode = "mean"; return; }
+  wrap.classList.remove("hide");
+  const opts = [`<option value="mean"${state.rankMode === "mean" ? " selected" : ""}>均值（跨 rank）</option>`];
+  for (const rk of ranks) opts.push(`<option value="${rk}"${String(state.rankMode) === String(rk) ? " selected" : ""}>rank ${rk}</option>`);
+  sel.innerHTML = opts.join("");
+}
+
+function render() {
+  const recs = aggregate(state.records, state.rankMode);
+  renderTiles(recs);
+  const sig = `${state.run}|${state.rankMode}|${state.records.length}|${JSON.stringify(recs.map(r => [r.step, pick(r, F.reward), pick(r, F.total)]))}`;
+  document.getElementById("updated").textContent = "最后刷新：" + new Date().toLocaleTimeString();
+  if (sig === state.lastSig) return;  // 数据没变就不重绘，避免闪动
+  state.lastSig = sig;
+  document.getElementById("charts").innerHTML = buildCharts(recs);
+}
+
+async function tick() {
+  try {
+    await loadRuns();
+    buildRankSelect();
+    await loadMetrics();
+    render();
+  } catch (e) {
+    document.getElementById("charts").innerHTML = `<div class="empty err">加载失败：${esc(e.message)}</div>`;
+  }
+}
+
+function setRun(name) {
+  state.run = name;
+  state.rankMode = "mean";
+  state.lastSig = "";
+  const url = new URL(location.href);
+  if (name) url.searchParams.set("run", name); else url.searchParams.delete("run");
+  history.replaceState(null, "", url);
+  loadMetrics().then(() => { buildRankSelect(); render(); }).catch(() => {});
+}
+
+function init() {
+  document.getElementById("runSel").addEventListener("change", e => setRun(e.target.value));
+  document.getElementById("rankSel").addEventListener("change", e => {
+    state.rankMode = e.target.value;
+    state.lastSig = "";
+    render();
+  });
+  document.getElementById("refreshBtn").addEventListener("click", tick);
+  tick();
+  state.timer = setInterval(() => { if (!document.hidden) tick(); }, 10000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+}
+
+init();
+</script>
+</body>
+</html>

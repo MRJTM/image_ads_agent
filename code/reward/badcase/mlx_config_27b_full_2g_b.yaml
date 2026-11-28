@@ -1,0 +1,46 @@
+caption: 'badcase_27b_full_2g_shards23'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'mayivla_ft_smoke2g_formal'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 47
+          gpu: 2
+          gpuv: "H100-SXM-80GB"
+          memory: 409600
+          name: worker
+          num: 1
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcpww.a-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    export SHARDS="2 3"
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/reward/badcase/scripts/entry_27b_full_2gpu.sh
+  envsList:
+    SHARDS: "2 3"
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+namespace: /user/caozhijie.07

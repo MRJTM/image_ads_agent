@@ -1,0 +1,102 @@
+# GRPO training benchmark: 1 node x 8xH100, G=16, 8 carousels/step, TRAIN split.
+#
+# Entrypoint -> code/rl/scripts/entry_grpo_debug.sh (GRPO_TRAIN=1) -> code/rl/train.py.
+# train.py shells out to run_debug.py one step at a time (--max-steps 1) and
+# threads the LoRA adapter forward; train_state.json + train_summary.json land
+# in outputs/rl/<RUN_NAME>/ on the shared bytenas volume.
+#
+# Data: outputs/rl/_dataset_cache/train_cases.json (26,394 train carousels from
+# carousel_query_gen_train.json; validation cases.json excluded by
+# code/rl/dataset.py --build).  Never point CASES_FILE at cases.json here.
+#
+# Prepared only -- never submit this from an agent session.
+caption: 'grpo_rl_train8gpu_g16_bench'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'grpo_rl_train8gpu_g16_bench'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 96
+          gpu: 8
+          gpuv: "H100-SXM-80GB"
+          memory: 400000
+          name: worker
+          num: 1
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/rl/scripts/entry_grpo_debug.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+
+    # --- launcher selection ---------------------------------------------
+    GRPO_TRAIN: "1"                 # entry_grpo_debug.sh -> code/rl/train.py
+    GRPO_CONFIG: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/rl/configs/grpo_train.yaml
+    MODE: "train"
+    RUN_NAME: "grpo_train_g16_bench"
+    RESUME: "0"
+
+    # --- 规模：8 卡 / G=16 / 每步 8 carousel（基准跑 20 步）---------------
+    PLAN_SCOPE: epoch
+    CASES: "160"                    # 8 carousels x 20 steps
+    MAX_STEPS: "20"
+    CASES_PER_STEP: "8"
+    # 训练集缓存（code/rl/dataset.py --build），不是 100-case 验证集
+    CASES_FILE: outputs/rl/_dataset_cache/train_cases.json
+
+    # --- GRPO ------------------------------------------------------------
+    GROUP_SIZE: "16"
+    IMGS_PER_PLAN: "2"
+    SEED: "20261123"
+    LR: "1.0e-6"
+    CLIP: "0.2"
+    TEMPERATURE: "1.0"
+    TOP_P: "0.95"
+    SAVE_EVERY: "5"
+
+    # --- 卡布局 / 并行度 -------------------------------------------------
+    GPU_PLAN: "0:policy,1-7:flux"
+    FLUX_REPLICAS: "auto"
+    FLUX_MODEL: flux-3-klein
+    FLUX_STEPS: "16"
+    POLICY_BATCH: "8"
+    POLICY_GRAD_CKPT: "1"
+    SCORE_CLIP_DEVICE: "cuda:0"
+    CASE_BATCH: "2"
+    POLICY_LOGPROB_BATCH: "1"
+    POLICY_LOGPROB_CHUNK: "0"
+
+    # --- staging（bytenas FUSE 单流仅 ~3.5MB/s，先并行拷到本地盘）--------
+    STAGE_ROOT: /tmp
+    STREAMS: "24"
+    CHUNKS: "4"
+    HEARTBEAT: "on"
+
+    # flux 与 policy 解释器都需要（见 code/rl/ENV.md）
+    TVM_FFI_DISABLE_TORCH_C_DLPACK: "1"
+namespace: /user/caozhijie.07

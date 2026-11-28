@@ -1,0 +1,105 @@
+# GRPO training: 4 nodes x 8xH100 = 32 cards, synchronous data parallel.
+#
+# Entrypoint -> code/rl/scripts/entry_grpo_debug.sh (NUM_NODES=4 branch).
+# Every pod runs ONE long-lived code/rl/run_debug.py on its own case shard
+# (case_index % 4 == rank); ranks come from outputs/rl/<RUN>/nodes/*.json.
+# LoRA weights are averaged (FedAvg, equal weight) every SYNC_EVERY steps via
+# outputs/rl/<RUN>/sync/stepNNN/{rankR,merged}/ on the shared bytenas volume.
+#
+# Per-node layout: GPU0 = policy + vLLM + CTR reward, GPU1..7 = 7 FLUX replicas.
+caption: 'grpo_rl_32gpu_p1'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'grpo_rl_32gpu_p1'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 96
+          gpu: 8
+          gpuv: "H100-SXM-80GB"
+          memory: 400000
+          name: worker
+          num: 4
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/rl/scripts/entry_grpo_debug.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+
+    # --- launcher selection ---------------------------------------------
+    MODE: "train"
+    RUN_NAME: "grpo_rl_32gpu_p1_20261124"
+    # NUM_NODES>1 时 entry 走多节点长跑分支（每个 pod 一个 run_debug 进程）
+    NUM_NODES: "4"
+    SYNC_EVERY: "20"                # 每 20 步做一次 4-rank LoRA 等权平均
+    RANK_TIMEOUT: "300"
+    SYNC_TIMEOUT: "600"
+
+    # --- 规模 -------------------------------------------------------------
+    # 训练集 26,394 case；每 rank 分片 6,599 case；每步 2 case（全局 8）。
+    # 1 epoch（每 rank 3,300 步）后自动结束；MAX_STEPS 超过则按 1 epoch 截断。
+    CASES: "0"
+    MAX_STEPS: "52788"              # 用户口径 1 epoch；运行期按分片 1 epoch 截断
+    CASES_PER_STEP: "2"
+    LIMIT_CASES: "0"
+    CASES_FILE: outputs/rl/_dataset_cache/train_cases.json
+
+    # --- GRPO ------------------------------------------------------------
+    GROUP_SIZE: "16"
+    IMGS_PER_PLAN: "2"
+    SEED: "20261123"
+    LR: "1.0e-6"
+    CLIP: "0.2"
+    TEMPERATURE: "1.0"
+    TOP_P: "0.95"
+    SAVE_EVERY: "5"
+
+    # --- 卡布局 / 并行度（每个节点同一套本地布局）-------------------------
+    GPU_PLAN: "0:policy,1-7:flux"
+    FLUX_REPLICAS: "auto"           # = 7，每张 flux 卡一个 replica
+    FLUX_MODEL: flux-3-klein
+    FLUX_STEPS: "8"
+    POLICY_BATCH: "4"
+    ROLLOUT_BACKEND: "vllm"         # 不可用（无 importable vllm）时自动退回 hf
+    VLLM_PY: /mnt/local/localcache00/venv_vllm2/bin/python
+    VLLM_PORT: "8127"
+    POLICY_GRAD_CKPT: "1"
+    SCORE_CLIP_DEVICE: "cuda:0"
+    CASE_BATCH: "1"
+    POLICY_LOGPROB_BATCH: "1"
+    POLICY_LOGPROB_CHUNK: "0"
+
+    # --- staging（bytenas FUSE 单流仅 ~3.5MB/s，先并行拷到本地盘）--------
+    STAGE_ROOT: /tmp
+    STREAMS: "24"
+    CHUNKS: "4"
+    HEARTBEAT: "on"                 # 加载/拷贝期防平台按低 SM 回收
+
+    # flux 与 policy 解释器都需要（见 code/rl/ENV.md）
+    TVM_FFI_DISABLE_TORCH_C_DLPACK: "1"
+namespace: /user/caozhijie.07

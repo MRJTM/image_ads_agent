@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>远程浏览器</title>
+<style>
+  :root { color-scheme: dark; --bg:#15171c; --bar:#20242c; --line:#333a45; --fg:#e6e9ef; --dim:#8b95a5; --accent:#4c8dff; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
+    font:13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #app { display:flex; flex-direction:column; height:100%; }
+  .bar { display:flex; align-items:center; gap:6px; padding:6px 8px; background:var(--bar); border-bottom:1px solid var(--line); }
+  button { background:#2b313b; color:var(--fg); border:1px solid var(--line); border-radius:6px;
+    padding:5px 10px; cursor:pointer; font-size:13px; }
+  button:hover { background:#353d49; }
+  button:disabled { opacity:.4; cursor:default; }
+  #url { flex:1; min-width:120px; background:#11141a; color:var(--fg); border:1px solid var(--line);
+    border-radius:6px; padding:6px 10px; font-size:13px; }
+  #url:focus { outline:none; border-color:var(--accent); }
+  select { background:#2b313b; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px; }
+  #tabs { display:flex; gap:4px; padding:4px 8px 0; background:var(--bar); border-bottom:1px solid var(--line); overflow-x:auto; }
+  .tab { display:flex; align-items:center; gap:6px; max-width:220px; padding:4px 8px; border-radius:6px 6px 0 0;
+    background:#262c36; border:1px solid var(--line); border-bottom:none; cursor:pointer; color:var(--dim); }
+  .tab.active { background:var(--bg); color:var(--fg); }
+  .tab .t { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+  .tab .x { opacity:.6; padding:0 2px; }
+  .tab .x:hover { opacity:1; color:#ff7b7b; }
+  #stage { flex:1; position:relative; overflow:hidden; display:flex; align-items:center; justify-content:center; background:#0b0d11; }
+  #screen { display:block; cursor:default; background:#000; outline:none; }
+  #badge { position:absolute; right:12px; bottom:12px; padding:4px 10px; border-radius:20px;
+    background:rgba(40,46,56,.9); border:1px solid var(--line); color:var(--dim); cursor:pointer; user-select:none; font-size:12px; }
+  #badge.you { color:#7ee2a8; border-color:#2f6b4a; }
+  #foot { display:flex; gap:6px; align-items:center; padding:6px 8px; background:var(--bar); border-top:1px solid var(--line); }
+  #paste { flex:1; background:#11141a; color:var(--fg); border:1px solid var(--line); border-radius:6px;
+    padding:6px 10px; resize:none; height:32px; font-size:13px; }
+  #hint { color:var(--dim); font-size:12px; white-space:nowrap; }
+  #dot { width:8px; height:8px; border-radius:50%; background:#666; flex:none; }
+  #dot.on { background:#3ecf8e; box-shadow:0 0 6px #3ecf8e; }
+  #stat { color:var(--dim); font-size:12px; white-space:nowrap; }
+  #toast { position:absolute; left:50%; top:10px; transform:translateX(-50%); background:rgba(80,30,30,.92);
+    border:1px solid #7a3b3b; padding:6px 12px; border-radius:6px; display:none; }
+  #mode { position:absolute; right:12px; top:10px; max-width:72%; padding:4px 10px; border-radius:20px;
+    background:rgba(20,24,32,.88); border:1px solid var(--line); color:var(--dim); font-size:12px;
+    user-select:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #mode.m-ws { color:#7ee2a8; border-color:#2f6b4a; }
+  #mode.m-poll { color:#ffd479; border-color:#6b5a2f; }
+  #mode.wait { opacity:.75; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar">
+    <button id="back" title="后退">←</button>
+    <button id="fwd" title="前进">→</button>
+    <button id="reload" title="刷新">⟳</button>
+    <button id="newtab" title="新标签">＋</button>
+    <input id="url" placeholder="输入网址或搜索词，回车打开" spellcheck="false">
+    <select id="quality" title="画质">
+      <option value="35">低画质</option>
+      <option value="55">中画质</option>
+      <option value="70" selected>高画质</option>
+      <option value="88">超清</option>
+    </select>
+    <span id="dot"></span>
+    <span id="stat">未连接</span>
+  </div>
+  <div id="tabs"></div>
+  <div id="stage">
+    <canvas id="screen" width="1280" height="800" tabindex="0"></canvas>
+    <div id="mode" class="m-ws wait">WS · 等待画面…</div>
+    <div id="badge" class="you">控制方：你</div>
+    <div id="toast"></div>
+  </div>
+  <div id="foot">
+    <span id="hint">粘贴验证码 →</span>
+    <textarea id="paste" placeholder="把验证码 / 用户名 / 密码粘贴到这里，点“输入”，内容会直接键入远程页面当前焦点（Ctrl+Enter 也可）"></textarea>
+    <button id="sendText">输入</button>
+    <button id="sendKey">回车</button>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s);
+  const canvas = $('#screen'), ctx = canvas.getContext('2d');
+  const urlBox = $('#url'), tabsEl = $('#tabs'), statEl = $('#stat'), dot = $('#dot');
+  const backBtn = $('#back'), fwdBtn = $('#fwd'), badge = $('#badge');
+  const modeEl = document.getElementById('mode');
+
+  const params = new URLSearchParams(location.search);
+  const forcePoll = params.get('force_poll') === '1' || params.get('poll') === '1';
+  const pollSid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  let ws = null, wsTimer = null, gotFirstFrame = false;
+  let status = null, frames = 0, pendingBitmap = false, lastState = null;
+  let mode = forcePoll ? 'poll' : 'ws', errorReason = '';
+  let seq = 0, polling = false, pollTimer = null, pollErrors = 0, lastMoveSent = 0;
+
+  // ---- mode indicator ----
+  function refreshMode() {
+    let t = mode === 'ws' ? 'WS' : '轮询';
+    if (errorReason) t += ' · ' + errorReason;
+    t += frames > 0 ? ' · 已连接 · ' + frames + ' 帧' : ' · 等待画面…';
+    modeEl.textContent = t;
+    modeEl.title = t;
+    modeEl.className = (mode === 'ws' ? 'm-ws' : 'm-poll') + (frames > 0 ? '' : ' wait');
+  }
+
+  // ---- websocket (preferred) ----
+  function connect() {
+    mode = 'ws';
+    gotFirstFrame = false;
+    errorReason = '';
+    refreshMode();
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const url = `${proto}://${location.host}/ws`;
+    try {
+      ws = new WebSocket(url);
+    } catch (e) {
+      fallbackPoll('WS 创建失败：' + (e && e.message || e));
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
+    clearTimeout(wsTimer);
+    wsTimer = setTimeout(() => {
+      if (mode === 'ws' && !gotFirstFrame) fallbackPoll('WS 5 秒未收到首帧');
+    }, 5000);
+    ws.onopen = () => {
+      dot.classList.add('on');
+      statEl.textContent = 'WS 已连接，等待首帧…';
+      refreshMode();
+      send({t:'hello'});
+    };
+    ws.onerror = () => {
+      if (mode === 'ws' && !gotFirstFrame) fallbackPoll('WS 连接错误');
+    };
+    ws.onclose = (e) => {
+      if (mode !== 'ws') return;
+      clearTimeout(wsTimer);
+      dot.classList.remove('on');
+      if (!gotFirstFrame) {
+        fallbackPoll('WS 连接失败(code ' + e.code + ')');
+      } else {
+        errorReason = 'WS 断开(code ' + e.code + ')，重连中';
+        statEl.textContent = 'WS 断开，重连中…';
+        refreshMode();
+        setTimeout(() => { if (mode === 'ws') connect(); }, 1500);
+      }
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === 'string') {
+        let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.t === 'status') applyStatus(msg.status);
+        else if (msg.t === 'error') toast(msg.msg);
+      } else {
+        if (!gotFirstFrame) {
+          gotFirstFrame = true;
+          clearTimeout(wsTimer);
+          errorReason = '';
+        }
+        drawFrame(ev.data);
+      }
+    };
+  }
+
+  // ---- HTTP polling fallback ----
+  function fallbackPoll(reason) {
+    if (mode === 'poll' && polling) {
+      if (reason) errorReason = reason;
+      refreshMode();
+      return;
+    }
+    mode = 'poll';
+    errorReason = reason || '';
+    clearTimeout(wsTimer);
+    if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+    dot.classList.add('on');
+    if (reason) toast(reason + '，已切轮询');
+    refreshMode();
+    startPolling();
+  }
+
+  function startPolling() {
+    if (polling) return;
+    polling = true;
+    pollOnce();
+  }
+
+  async function pollOnce() {
+    const started = Date.now();
+    if (!polling) return;
+    try {
+      const r = await fetch(`/api/frame?since=${seq}&sid=${pollSid}`, {cache: 'no-store'});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      pollErrors = 0;
+      if (errorReason.indexOf('轮询请求失败') === 0) errorReason = '';
+      if (j.status) applyStatus(j.status);
+      if (typeof j.seq === 'number') seq = j.seq;
+      if (j.jpeg) drawFrame(base64ToBuffer(j.jpeg));
+      else if (frames > 0) statEl.textContent = `已连接 · ${frames} 帧`;
+      refreshMode();
+    } catch (e) {
+      pollErrors++;
+      if (pollErrors >= 3) {
+        errorReason = '轮询请求失败：' + (e && e.message || e);
+        refreshMode();
+      }
+    }
+    if (polling) {
+      const wait = Math.max(120, 240 - (Date.now() - started));
+      pollTimer = setTimeout(pollOnce, wait);
+    }
+  }
+
+  function base64ToBuffer(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out.buffer;
+  }
+
+  // ---- transport-agnostic send ----
+  function postJSON(path, payload) {
+    fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    }).catch((e) => { toast('输入失败：' + (e && e.message || e)); });
+  }
+
+  function send(obj) {
+    if (mode === 'ws') {
+      if (ws && ws.readyState === 1) { ws.send(JSON.stringify(obj)); return true; }
+      return false;
+    }
+    return sendHTTP(obj);
+  }
+
+  function sendHTTP(obj) {
+    switch (obj.t) {
+      case 'nav': postJSON('/api/goto', {url: obj.url}); return true;
+      case 'quality': postJSON('/api/quality', {quality: obj.q}); return true;
+      case 'text': postJSON('/api/input', {type: 'text', text: obj.text}); return true;
+      case 'key': postJSON('/api/input', {type: 'key', event: obj.event}); return true;
+      case 'wheel': postJSON('/api/input', {type: 'wheel', x: obj.x, y: obj.y,
+        dx: obj.dx, dy: obj.dy, modifiers: obj.modifiers || 0}); return true;
+      case 'mouse':
+        if (obj.type === 'mouseMoved') {
+          const now = Date.now();
+          if (now - lastMoveSent < 60) return true;
+          lastMoveSent = now;
+          postJSON('/api/input', {type: 'move', x: obj.x, y: obj.y});
+          return true;
+        }
+        if (obj.type === 'mousePressed') {
+          postJSON('/api/input', {type: 'down', x: obj.x, y: obj.y, button: obj.button,
+            clickCount: obj.clickCount, modifiers: obj.modifiers || 0});
+          return true;
+        }
+        if (obj.type === 'mouseReleased') {
+          postJSON('/api/input', {type: 'up', x: obj.x, y: obj.y, button: obj.button,
+            clickCount: obj.clickCount, modifiers: obj.modifiers || 0});
+          return true;
+        }
+        return false;
+      case 'back': postJSON('/api/input', {type: 'back'}); return true;
+      case 'forward': postJSON('/api/input', {type: 'forward'}); return true;
+      case 'reload': postJSON('/api/input', {type: 'reload'}); return true;
+      case 'tab_new': postJSON('/api/input', {type: 'tab_new', url: obj.url}); return true;
+      case 'tab_close': postJSON('/api/input', {type: 'tab_close', id: obj.id}); return true;
+      case 'tab_activate': postJSON('/api/input', {type: 'tab_activate', id: obj.id}); return true;
+      default: return false;
+    }
+  }
+
+  function drawFrame(buf) {
+    frames++;
+    if (pendingBitmap) return;           // drop frames while decoding
+    pendingBitmap = true;
+    const blob = new Blob([buf], {type: 'image/jpeg'});
+    createImageBitmap(blob).then((bmp) => {
+      if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+        canvas.width = bmp.width; canvas.height = bmp.height; fitCanvas();
+      }
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close && bmp.close();
+      pendingBitmap = false;
+      statEl.textContent = `已连接 · ${frames} 帧`;
+      refreshMode();
+    }).catch(() => { pendingBitmap = false; refreshMode(); });
+  }
+
+  function applyStatus(s) {
+    status = s;
+    if (document.activeElement !== urlBox) urlBox.value = s.url || '';
+    backBtn.disabled = !s.canBack; fwdBtn.disabled = !s.canForward;
+    renderTabs(s.tabs || []);
+  }
+
+  function renderTabs(tabs) {
+    const key = JSON.stringify(tabs.map(t => [t.id, t.title, t.active]));
+    if (key === lastState) return;
+    lastState = key;
+    tabsEl.innerHTML = '';
+    for (const t of tabs) {
+      const el = document.createElement('div');
+      el.className = 'tab' + (t.active ? ' active' : '');
+      el.title = t.url || '';
+      const name = document.createElement('span');
+      name.className = 't'; name.textContent = t.title || t.url || '新标签页';
+      const x = document.createElement('span');
+      x.className = 'x'; x.textContent = '×'; x.title = '关闭标签';
+      x.onclick = (e) => { e.stopPropagation(); send({t:'tab_close', id:t.id}); };
+      el.onclick = () => send({t:'tab_activate', id:t.id});
+      el.append(name, x);
+      tabsEl.appendChild(el);
+    }
+  }
+
+  // ---- layout ----
+  function fitCanvas() {
+    const stage = $('#stage');
+    const aw = stage.clientWidth - 8, ah = stage.clientHeight - 8;
+    const scale = Math.min(aw / canvas.width, ah / canvas.height);
+    canvas.style.width = Math.max(80, Math.floor(canvas.width * scale)) + 'px';
+    canvas.style.height = Math.max(50, Math.floor(canvas.height * scale)) + 'px';
+  }
+  window.addEventListener('resize', fitCanvas);
+
+  // ---- toolbar ----
+  $('#back').onclick = () => send({t:'back'});
+  $('#fwd').onclick = () => send({t:'forward'});
+  $('#reload').onclick = () => send({t:'reload'});
+  $('#newtab').onclick = () => send({t:'tab_new'});
+  $('#quality').onchange = (e) => send({t:'quality', q: +e.target.value});
+  urlBox.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); send({t:'nav', url:urlBox.value}); urlBox.blur(); canvas.focus(); }
+    e.stopPropagation();
+  });
+
+  // ---- paste box ----
+  function sendPaste() {
+    const v = $('#paste').value; if (!v) return;
+    send({t:'text', text:v});
+    $('#paste').value = '';
+    canvas.focus();
+  }
+  $('#sendText').onclick = sendPaste;
+  $('#sendKey').onclick = () => { sendKeyEvent('Enter'); canvas.focus(); };
+  $('#paste').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendPaste(); }
+    e.stopPropagation();
+  });
+
+  // ---- pointer input ----
+  function pageCoords(e) {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.round((e.clientX - r.left) * canvas.width / r.width),
+      y: Math.round((e.clientY - r.top) * canvas.height / r.height),
+    };
+  }
+  let lastDown = {t:0, x:-1, y:-1};
+  function mouse(e, type, extra) {
+    const p = pageCoords(e);
+    send(Object.assign({t:'mouse', type, x:p.x, y:p.y,
+      button: e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left'),
+      buttons: e.buttons || 0, modifiers: mods(e)}, extra || {}));
+  }
+  canvas.addEventListener('pointermove', (e) => mouse(e, 'mouseMoved'));
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.focus();
+    const now = Date.now(), p = pageCoords(e);
+    const dc = (now - lastDown.t < 350 && Math.hypot(p.x-lastDown.x, p.y-lastDown.y) < 12) ? 2 : 1;
+    lastDown = {t: now, x: p.x, y: p.y};
+    canvas.setPointerCapture(e.pointerId);
+    mouse(e, 'mousePressed', {clickCount: dc});
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    const dc = (Date.now() - lastDown.t < 400) ? 1 : 1;
+    mouse(e, 'mouseReleased', {clickCount: dc});
+  });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  canvas.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const p = pageCoords(e);
+    send({t:'wheel', x:p.x, y:p.y, dx:e.deltaX, dy:e.deltaY, modifiers: mods(e)});
+  }, {passive:false});
+  canvas.addEventListener('focus', () => { canvas.style.outline = '1px solid #2b3444'; });
+  canvas.addEventListener('blur', () => { canvas.style.outline = 'none'; });
+
+  // ---- keyboard ----
+  function mods(e) {
+    return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+  }
+  const NON_TEXT = new Set(['Enter','Tab','Backspace','Delete','Escape','ArrowLeft','ArrowRight','ArrowUp','ArrowDown',
+    'Home','End','PageUp','PageDown','Insert','F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12']);
+  function sendKeyEvent(type, e) {
+    let text = '';
+    if (type === 'keyDown') {
+      if (e === undefined) {            // synthetic Enter from the toolbar
+        send({t:'key', event:{type:'keyDown', key:'Enter', code:'Enter', keyCode:13, text:'\r'}});
+        send({t:'key', event:{type:'keyUp', key:'Enter', code:'Enter', keyCode:13}});
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) text = e.key;
+      else if (e.key === 'Enter') text = '\r';
+    }
+    const ev = {
+      type: (type === 'keyDown' && (text || NON_TEXT.has(e.key))) ? 'keyDown' : (type === 'keyDown' ? 'rawKeyDown' : 'keyUp'),
+      key: e.key, code: e.code, keyCode: e.keyCode, text,
+      modifiers: mods(e), autoRepeat: e.repeat || false,
+    };
+    send({t:'key', event:ev});
+  }
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (!canvas.contains(e.target) && e.target !== document.body) return;
+    if (e.ctrlKey || e.metaKey) {
+      // let clipboard paste shortcut through to our paste box, block browser shortcuts
+      if (e.key.toLowerCase() === 'v') return;
+    }
+    e.preventDefault();
+    sendKeyEvent('keyDown', e);
+  });
+  window.addEventListener('keyup', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (!canvas.contains(e.target) && e.target !== document.body) return;
+    e.preventDefault();
+    sendKeyEvent('keyUp', e);
+  });
+
+  // ---- paste shortcut: Ctrl/Cmd+V into the paste box ----
+  window.addEventListener('paste', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    const txt = (e.clipboardData || window.clipboardData).getData('text');
+    if (txt) { e.preventDefault(); send({t:'text', text:txt}); }
+  });
+
+  // ---- badge ----
+  badge.onclick = () => {
+    const you = badge.classList.toggle('you');
+    badge.textContent = '控制方：' + (you ? '你' : 'Agent');
+  };
+
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg; el.style.display = 'block';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.style.display = 'none', 4000);
+  }
+
+  // ---- boot ----
+  fitCanvas();
+  canvas.focus();
+  refreshMode();
+  if (forcePoll) fallbackPoll('');
+  else connect();
+  setInterval(() => {
+    if (mode === 'ws' && ws && ws.readyState === 1 && frames > 0) {
+      statEl.textContent = `已连接 · ${frames} 帧`;
+      refreshMode();
+    }
+  }, 1000);
+})();
+</script>
+</body>
+</html>

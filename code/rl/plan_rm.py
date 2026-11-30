@@ -139,10 +139,70 @@ class PlanRM:
         st = struct_vec(rec, self.vocab, self.struct_dim)
         return vis, mask, t, q, st
 
+    def _features_batched(self, recs: Sequence[Dict[str, Any]]) -> List[Any]:
+        """C6: same features as ``_features`` but ONE ``encode_texts`` call.
+
+        The per-record path issued 1 chunk call + 2 title/query calls per
+        record (48 tiny CLIP forwards for G=16, each with a ``.cpu()`` sync).
+        Here every distinct string of every record is encoded in a single
+        padded batch and sliced back; ``_text_of``'s rules (strip, empty ->
+        zeros, wrong dim -> zeros) are preserved exactly.
+        """
+        texts: List[str] = []
+        index: Dict[str, int] = {}
+
+        def _idx(x: str) -> int:
+            if x not in index:
+                index[x] = len(texts)
+                texts.append(x)
+            return index[x]
+
+        plan: List[Any] = []
+        for rec in recs:
+            chunks = chunks_of(rec)
+            if not chunks:
+                plan.append(None)
+                continue
+            t = (rec.get("title") or rec.get("query") or "").strip()
+            q = (rec.get("query") or "").strip()
+            plan.append(([_idx(c) for c in chunks],
+                         _idx(t) if t else None,
+                         _idx(q) if q else None))
+        if not texts:
+            return [None] * len(recs)
+        emb_all = np.asarray(encode_texts(texts), dtype=np.float32)
+        zero = np.zeros(self.tdim, dtype=np.float32)
+
+        def _tq(i: Optional[int]):
+            if i is None:
+                return zero.copy()
+            e = emb_all[i]
+            return e.copy() if e.shape[0] == self.tdim else zero.copy()
+
+        feats: List[Any] = []
+        for rec, pl in zip(recs, plan):
+            if pl is None:
+                feats.append(None)
+                continue
+            chunk_ids, t_i, q_i = pl
+            emb = emb_all[chunk_ids]
+            n = min(len(emb), MAX_IMAGES)
+            vis = np.zeros((MAX_IMAGES, emb.shape[1]), dtype=np.float32)
+            vis[:n] = emb[:n]
+            mask = np.zeros(MAX_IMAGES, dtype=bool)
+            mask[:n] = True
+            st = struct_vec(rec, self.vocab, self.struct_dim)
+            feats.append((vis, mask, _tq(t_i), _tq(q_i), st))
+        return feats
+
     def score_records(self, recs: Sequence[Dict[str, Any]]
                       ) -> List[Optional[float]]:
         """One forward for every record; ``None`` where plan/prompt is empty."""
-        feats = [self._features(r) for r in recs]
+        if os.environ.get("PLAN_RM_BATCH_TEXT", "1").strip().lower() in (
+                "0", "false", "no", "off"):
+            feats = [self._features(r) for r in recs]   # legacy per-record
+        else:
+            feats = self._features_batched(recs)
         keep = [i for i, f in enumerate(feats) if f is not None]
         out: List[Optional[float]] = [None] * len(recs)
         if not keep:
@@ -169,6 +229,27 @@ class PlanRM:
                          ) -> List[Optional[float]]:
         """Reward for all parseable plans of one case (single batched forward)."""
         return self.score_records([plan_record(case, p) for p in plans])
+
+    def score_group_plans(self, items: Sequence[Any]
+                          ) -> List[List[Optional[float]]]:
+        """C6: every case of a step/group in ONE text encode + ONE RM forward.
+
+        ``items`` is ``[(case, [plan, ...]), ...]``; returns one score list per
+        item, in order (same values as calling ``score_case_plans`` per case).
+        """
+        recs: List[Dict[str, Any]] = []
+        sizes: List[int] = []
+        for case, plans in items:
+            plans = list(plans or [])
+            sizes.append(len(plans))
+            recs.extend(plan_record(case, p) for p in plans)
+        flat = self.score_records(recs) if recs else []
+        out: List[List[Optional[float]]] = []
+        off = 0
+        for n in sizes:
+            out.append(list(flat[off:off + n]))
+            off += n
+        return out
 
     def warmup(self) -> float:
         """Load the CLIP text tower + exercise one forward (first-step latency)."""

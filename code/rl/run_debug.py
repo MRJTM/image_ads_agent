@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import itertools
 import os
 import shutil
 import subprocess
@@ -115,6 +116,24 @@ def load_resume_adapter(policy: "Policy", path: str) -> None:
             f"e.g. {(missing[:3] or unexpected[:3])}")
     norm = policy.lora_norm()
     log(f"resume_from={adapter_dir} lora_norm={norm:.9f}")
+
+
+def _adapter_step_from_path(path: Optional[str]) -> Optional[int]:
+    """Step index encoded in an ``adapter_stepNNN`` directory name, else None.
+
+    Used to resume the per-step case cursor from ``--resume-from`` alone
+    (P0-3): a re-submit that points at the newest checkpoint must continue at
+    the next step, not replay from step 0.
+    """
+    if not path:
+        return None
+    base = os.path.basename(os.path.normpath(os.path.abspath(str(path))))
+    if not base.startswith("adapter_step"):
+        return None
+    try:
+        return int(base[len("adapter_step"):])
+    except ValueError:
+        return None
 
 
 def parse_gpu_plan(spec: str, n_gpu: int,
@@ -418,8 +437,15 @@ def is_degenerate_step(m: Dict[str, Any], floor: float,
     uniformly ~0 and no gradient flows.  ``floor`` is accepted for backward
     compatibility but no longer used in the decision; kept so existing call
     sites that pass it keep working unmodified.
+
+    Image mode (``REWARD_MODE=carousel``) reports ``img_fail_rate`` instead:
+    a failed render/CTR plan still *parses*, so ``parse_fail_rate`` stays 0
+    and the old criterion never fired while 32 GPUs sat at zero gradient.  As
+    soon as the step row carries ``img_fail_rate`` (written only by the image
+    branch of ``scheduler.run_step``), a majority of failed plans or a
+    collapsed advantage spread is enough to trip the breaker.
     """
-    del floor, tol  # kept only for call-site/signature compatibility
+    del floor  # kept only for call-site/signature compatibility
     try:
         pf = float(m.get("parse_fail_rate") or 0.0)
         # B2: plan_rm steps also report unscored_rate (parse fail + gate
@@ -430,7 +456,214 @@ def is_degenerate_step(m: Dict[str, Any], floor: float,
         adv_spread = float(m.get("adv_spread") or 0.0)
     except (TypeError, ValueError):
         return False
+    ifr = m.get("img_fail_rate")
+    if ifr is not None:
+        try:
+            return float(ifr) >= 0.5 or abs(adv_spread) < tol
+        except (TypeError, ValueError):
+            return False
     return max(pf, unscored) >= fail_rate and adv_spread < adv_spread_tol
+
+
+def _median(xs: Sequence[float]) -> float:
+    o = sorted(float(x) for x in xs)
+    n = len(o)
+    if n == 0:
+        return 0.0
+    return o[n // 2] if n % 2 else 0.5 * (o[n // 2 - 1] + o[n // 2])
+
+
+def _slope(ys: Sequence[float]) -> float:
+    """Least-squares slope of ``ys`` against 0..n-1 (0.0 for n < 2)."""
+    n = len(ys)
+    if n < 2:
+        return 0.0
+    mx = (n - 1) / 2.0
+    my = sum(ys) / n
+    num = sum((i - mx) * (y - my) for i, y in enumerate(ys))
+    den = sum((i - mx) ** 2 for i in range(n))
+    return num / den if den else 0.0
+
+
+def sm_all_gpus(m: Dict[str, Any]) -> Optional[float]:
+    """Mean SM over every sampled card (``sm_gpu<i>_mean`` or the collector's
+    ``sm_mean_per_gpu``); None when the sampler was off."""
+    vals = []
+    for k, v in m.items():
+        if k.startswith("sm_gpu") and k.endswith("_mean") and k[6:-5].isdigit():
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                continue
+            if fv >= 0:
+                vals.append(fv)
+    if not vals:
+        per = m.get("sm_mean_per_gpu") or {}
+        if isinstance(per, dict):
+            for v in per.values():
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if fv >= 0:
+                    vals.append(fv)
+    return (sum(vals) / len(vals)) if vals else None
+
+
+class RunGuard:
+    """F5 circuit breaker: utilisation, throughput and learning signal.
+
+    ``is_degenerate_step`` only looks at the reward signal; the 11-29 run sat
+    at 11% 8-card SM with a frozen LoRA for two hours and it never fired.
+    Each criterion keeps its own streak; any streak reaching ``patience``
+    (default 5, ``RL_UTIL_PATIENCE``) stops the run:
+
+      low_sm      mean SM over all sampled cards < ``min_sm`` (25)
+      slow_step   step_seconds > ``slow_factor`` (2x) the median of the
+                  previous ``slow_window`` (20) steps
+      no_learning |lora_norm_delta| < ``lora_eps`` (1e-5) AND the mean_reward
+                  slope over the last ``trend_window`` (20) steps is <= 0
+      nan_skip    optimizer step skipped for a non-finite loss/grad (F4)
+      gate_fail   gate_fail_rate > ``gate_fail_max`` (0.5)  (M6)
+      fedavg_skip ``fedavg_skip_rounds`` (2) consecutive skipped FedAvg rounds
+                  (counted per round, not per step)
+
+    The first ``warmup`` (10) steps of a launch are exempt from low_sm /
+    slow_step / no_learning (engines and peer ranks are still settling).
+    Any threshold <= 0 disables its criterion.
+    """
+
+    def __init__(self, patience: int = 5, warmup: int = 10,
+                 min_sm: float = 25.0, slow_factor: float = 2.0,
+                 slow_window: int = 20, lora_eps: float = 1e-5,
+                 trend_window: int = 20, gate_fail_max: float = 0.5,
+                 fedavg_skip_rounds: int = 2):
+        self.patience = int(patience)
+        self.warmup = int(warmup)
+        self.min_sm = float(min_sm)
+        self.slow_factor = float(slow_factor)
+        self.slow_window = int(slow_window)
+        self.lora_eps = float(lora_eps)
+        self.trend_window = int(trend_window)
+        self.gate_fail_max = float(gate_fail_max)
+        self.fedavg_skip_rounds = int(fedavg_skip_rounds)
+        self.seen = 0
+        self.step_secs: List[float] = []
+        self.rewards: List[float] = []
+        self.streaks: Dict[str, int] = {k: 0 for k in (
+            "low_sm", "slow_step", "no_learning", "nan_skip", "gate_fail")}
+        self.fedavg_skip_streak = 0
+
+    @classmethod
+    def from_env(cls) -> "RunGuard":
+        e = os.environ
+
+        def _f(k: str, d: float) -> float:
+            try:
+                return float(e.get(k, d))
+            except (TypeError, ValueError):
+                return d
+        return cls(patience=int(_f("RL_UTIL_PATIENCE", 5)),
+                   warmup=int(_f("RL_UTIL_WARMUP", 10)),
+                   min_sm=_f("RL_UTIL_MIN_SM_MEAN", 25.0),
+                   slow_factor=_f("RL_UTIL_SLOW_FACTOR", 2.0),
+                   slow_window=int(_f("RL_UTIL_SLOW_WINDOW", 20)),
+                   lora_eps=_f("RL_UTIL_LORA_EPS", 1e-5),
+                   trend_window=int(_f("RL_UTIL_TREND_WINDOW", 20)),
+                   gate_fail_max=_f("RL_UTIL_GATE_FAIL_MAX", 0.5),
+                   fedavg_skip_rounds=int(_f("RL_FEDAVG_SKIP_ROUNDS", 2)))
+
+    def update(self, m: Dict[str, Any]) -> Optional[str]:
+        """Feed one step row; returns a reason string when the run must stop.
+
+        Writes ``guard_*`` streak fields into ``m`` so the decision is
+        auditable from step_metrics.jsonl alone.
+        """
+        self.seen += 1
+        warm = self.seen <= self.warmup
+        hits: Dict[str, bool] = {}
+
+        sm = sm_all_gpus(m)
+        if sm is not None:
+            m.setdefault("sm_mean_all_gpus", round(sm, 1))
+        hits["low_sm"] = bool(not warm and self.min_sm > 0 and sm is not None
+                              and sm < self.min_sm)
+
+        try:
+            ss = float(m.get("step_seconds") or 0.0)
+        except (TypeError, ValueError):
+            ss = 0.0
+        prev = self.step_secs[-self.slow_window:] if self.slow_window > 0 else []
+        base = _median(prev) if len(prev) >= 5 else 0.0
+        hits["slow_step"] = bool(not warm and self.slow_factor > 0 and base > 0
+                                 and ss > self.slow_factor * base)
+        if base > 0:
+            m["guard_step_seconds_median"] = round(base, 2)
+        if ss > 0:
+            self.step_secs.append(ss)
+
+        try:
+            self.rewards.append(float(m.get("mean_reward")))
+        except (TypeError, ValueError):
+            pass
+        window = self.rewards[-self.trend_window:] if self.trend_window > 0 else []
+        slope = _slope(window)
+        m["guard_reward_slope"] = round(slope, 6)
+        delta = m.get("lora_norm_delta")
+        try:
+            frozen = delta is not None and abs(float(delta)) < self.lora_eps
+        except (TypeError, ValueError):
+            frozen = False
+        hits["no_learning"] = bool(not warm and self.lora_eps > 0 and frozen
+                                   and len(window) >= 3 and slope <= 0)
+
+        hits["nan_skip"] = bool(int(m.get("nan_skip") or 0))
+        try:
+            gfr = float(m.get("gate_fail_rate") or 0.0)
+        except (TypeError, ValueError):
+            gfr = 0.0
+        hits["gate_fail"] = bool(self.gate_fail_max > 0 and gfr > self.gate_fail_max)
+
+        reason = None
+        for k, hit in hits.items():
+            self.streaks[k] = self.streaks[k] + 1 if hit else 0
+            if self.streaks[k]:
+                m[f"guard_{k}_streak"] = self.streaks[k]
+            if (reason is None and self.patience > 0
+                    and self.streaks[k] >= self.patience):
+                reason = f"{k} x{self.streaks[k]}"
+
+        if m.get("fedavg_mode") == "fedavg":
+            if int(m.get("fedavg_skipped") or 0):
+                self.fedavg_skip_streak += 1
+            else:
+                self.fedavg_skip_streak = 0
+            m["guard_fedavg_skip_streak"] = self.fedavg_skip_streak
+            if (reason is None and self.fedavg_skip_rounds > 0
+                    and self.fedavg_skip_streak >= self.fedavg_skip_rounds):
+                reason = f"fedavg_skip x{self.fedavg_skip_streak} rounds"
+        return reason
+
+
+# Exit codes main() returns when a guard stops the run (entry: RUN_FAILED).
+RC_DEGENERATE = 7       # reward / utilisation / learning-signal breaker
+RC_INFRA = 8            # vLLM kept dying (respawn budget exhausted)
+RC_NO_VLLM = 6          # RL_REQUIRE_VLLM=1 but the engine never came up
+
+# P0-3: monotonic per-invocation counter so two run_multinode() calls in the
+# same process/second still get distinct run_ids (a real re-submit is a new
+# PID, but a test or an in-process restart must not splice segments either).
+_RUN_SEQ = itertools.count(1)
+
+
+def _write_stop_marker(dirs: Sequence[str], payload: Dict[str, Any],
+                       name: str = "DEGENERATE_STOP") -> None:
+    for d in dict.fromkeys(dirs):
+        try:
+            with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                f.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
 
 def _record_bad_cases(bad, args) -> None:
@@ -464,6 +697,51 @@ def _prune_step_adapters(rank_dir: str, keep: int = 2) -> None:
         shutil.rmtree(os.path.join(rank_dir, name), ignore_errors=True)
 
 
+def _vllm_handle(policy) -> Any:
+    """The VllmRollout behind a VllmPolicy facade (None for the HF backend)."""
+    try:
+        return object.__getattribute__(policy, "_rollout")
+    except AttributeError:
+        return None
+
+
+def _ensure_vllm_alive(vr, state: Dict[str, Any]) -> Optional[str]:
+    """F3: restart a dead engine before the step instead of sampling into it.
+
+    Returns an error string once ``RL_VLLM_MAX_RESPAWNS`` (default 2) is used
+    up or a restart itself fails; the caller then stops with RC_INFRA.
+    """
+    if vr is None or vr.alive():
+        return None
+    limit = int(os.environ.get("RL_VLLM_MAX_RESPAWNS", "2") or 0)
+    if state["respawns"] >= limit:
+        return f"vLLM dead and respawn budget ({limit}) exhausted"
+    state["respawns"] += 1
+    log(f"[vllm] engine dead before step; RESPAWN #{state['respawns']}")
+    t0 = time.time()
+    try:
+        vr.restart()
+        vr.warmup()
+    except Exception as e:  # noqa: BLE001
+        return f"vLLM respawn failed: {type(e).__name__}: {e}"[:400]
+    state["respawn_seconds"] = round(time.time() - t0, 1)
+    log(f"[vllm] respawn OK in {state['respawn_seconds']}s")
+    return None
+
+
+def _default_val_every(rollout: Any) -> str:
+    """R3: the validation cadence default follows the reward path.
+
+    Image path (``plan_rm is None``): every 100 steps, so an 8-GPU long run
+    does not spend a third of its wall clock on val.  Plan path: every 20
+    steps, exactly the pre-round2 behaviour.
+    """
+    import val_eval as _val_mod
+    if getattr(rollout, "plan_rm", None) is not None:
+        return str(_val_mod.VAL_EVERY_DEFAULT_PLAN)
+    return str(_val_mod.VAL_EVERY_DEFAULT_IMG)
+
+
 def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
                   rank_dir: str, args, sampler=None, sync_fn=None
                   ) -> List[Dict[str, Any]]:
@@ -473,6 +751,10 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
     ``cases[s*cps:(s+1)*cps]``; when the shard is exhausted the epoch is done.
     Adapter snapshots + per-rank metrics stay under ``rank_dir``; every row is
     also appended (with a ``rank`` field) to ``<run>/step_metrics.jsonl``.
+
+    ``args.start_step`` (C4 resume) starts the loop -- and the case cursor --
+    at that step.  A guard stop sets ``args.stop_rc`` (non-zero) so main()
+    exits non-zero and the entry never prints ALL_DONE for it (F3).
     """
     rank = int(args.node_rank)
     num_nodes = int(args.num_nodes)
@@ -484,26 +766,77 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
         log(f"[multi-node] MAX_STEPS={max_steps} > one-epoch steps="
             f"{steps_epoch} (shard={total}, {cps}/step); capping to 1 epoch")
         max_steps = steps_epoch
+    start_step = max(0, int(getattr(args, "start_step", 0) or 0))
     log(f"[multi-node] rank={rank}/{num_nodes} start cases={total} "
-        f"cases_per_step={cps} steps={max_steps} sync_every={args.sync_every}")
+        f"cases_per_step={cps} steps={max_steps} start_step={start_step} "
+        f"sync_every={args.sync_every}")
 
     trainer = grpo_mod.GRPOTrainer(policy, rollout, rank_dir, lr=args.lr,
                                    eps=args.eps, kl_coef=args.kl_coef)
+    # C1: run_step must not append its own row; this loop writes the single,
+    # complete row once (O_APPEND) after every field is known.
+    trainer.defer_metrics_row = True
+    _klc = float(getattr(trainer, "kl_coef", args.kl_coef) or 0.0)
+    log(f"[rl.kl] kl_coef={_klc} ref_kl={int(bool(getattr(trainer, 'ref_kl', False)))} "
+        f"(F1: KL anchor {'ON' if _klc else 'OFF'})")
     import val_eval as _val_mod
     val_file = os.environ.get("RL_VAL_CASES_FILE", "").strip()
-    val_every = int(os.environ.get("RL_VAL_EVERY", "20") or 0)
+    # R3: the cadence default follows the reward path -- 100 on the image path
+    # (an 8-GPU run must not spend a third of its wall clock on val), 20 on the
+    # plan path (unchanged pre-round2 behaviour).  An explicit env always wins.
+    val_every = int(os.environ.get("RL_VAL_EVERY") or _default_val_every(rollout))
     val_group_size = int(os.environ.get("RL_VAL_GROUP_SIZE", "4") or 4)
     val_cases = _val_mod.load_val_cases(val_file, rank=rank, num_nodes=num_nodes)
     if val_cases:
         log(f"[rl.val] enabled: {len(val_cases)} val cases on rank={rank}, "
             f"every={val_every} steps, G={val_group_size}")
+    else:
+        log(f"[rl.val] DISABLED (RL_VAL_CASES_FILE={val_file!r} -> 0 cases)")
     history: List[Dict[str, Any]] = []
     metrics_path = os.path.join(rank_dir, "step_metrics.jsonl")
+    # P0-3: step_metrics.jsonl is append-only, so a re-submit into the same
+    # run dir would splice a second step=0.. segment onto the first and read as
+    # a regression.  Every row carries a run_id that changes per process
+    # (timestamp + pid + per-invocation seq), so watch/overview can split the
+    # segments cleanly even when two runs share a pid and a wall-clock second.
+    run_id = (f"{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}"
+              f"_{os.getpid()}_{next(_RUN_SEQ)}")
+    shared_metrics = (num_nodes > 1
+                      and os.path.abspath(rank_dir) != os.path.abspath(out_dir))
+    backend_info = dict(getattr(args, "backend_info", {}) or {})
+    vr = _vllm_handle(policy)
+    vstate: Dict[str, Any] = {"respawns": 0}
+    prev_ctr = vr.counters_snapshot() if vr is not None else {}
+    guard = RunGuard.from_env()
+    sm_flush_every = int(os.environ.get("RL_SM_FLUSH_STEPS", "20") or 0)
+    prev_write_secs: Optional[float] = None
     degenerate = 0
-    for step in range(max_steps):
+    args.stop_rc = 0
+
+    def _stop(step: int, reason: str, rc: int, m: Dict[str, Any],
+              marker: str = "DEGENERATE_STOP") -> None:
+        args.stop_rc = rc
+        m["guard_stop"] = reason
+        log(f"[rl.guard] {marker} step={step} rank={rank}: {reason}; "
+            f"stopping with rc={rc}")
+        _write_stop_marker([out_dir, rank_dir], {
+            "step": step, "rank": rank, "reason": reason, "rc": rc,
+            "mean_reward": m.get("mean_reward"),
+            "parse_fail_rate": m.get("parse_fail_rate"),
+            "sm_mean_all_gpus": m.get("sm_mean_all_gpus"),
+            "time": time.time()}, name=marker)
+
+    for step in range(start_step, max_steps):
         chunk = cases[step * cps:(step + 1) * cps]
         if not chunk:
             log(f"[multi-node] rank={rank} shard exhausted at step {step}")
+            break
+        t_iter = time.time()                      # C3: whole iteration
+        infra = _ensure_vllm_alive(vr, vstate)
+        if infra:
+            m = {"step": step, "rank": rank, "vllm_respawns": vstate["respawns"]}
+            _stop(step, infra, RC_INFRA, m, marker="INFRA_STOP")
+            mn_mod.append_row(metrics_path, m)
             break
         norm_before = policy.lora_norm()
         sync_seconds = 0.0
@@ -512,31 +845,67 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
             sync_seconds = float(sync_fn(step) or 0.0)
             sync_detail = dict(getattr(sync_fn, "last_detail", {}) or {})
         t0 = time.time()
+        next_chunk = cases[(step + 1) * cps:(step + 2) * cps]
+        if step + 1 >= max_steps:
+            next_chunk = []
+        _seed = None if args.seed is None else args.seed + 1000 * step
         m = sched_mod.run_step(
             trainer, chunk, step, args.group_size, args.imgs_per_plan,
             temperature=args.temperature, top_p=args.top_p,
-            seed=(None if args.seed is None else args.seed + 1000 * step),
+            seed=_seed,
             overlap=bool(args.overlap),
             case_batch=min(max(1, int(args.case_batch)), len(chunk)),
-            policy_batch=args.policy_batch, sampler=sampler)
+            policy_batch=args.policy_batch, sampler=sampler,
+            next_cases=(next_chunk or None),
+            next_step=(step + 1 if next_chunk else None),
+            next_seed=(None if args.seed is None
+                       else args.seed + 1000 * (step + 1)))
+        m.pop("_defer_write", None)
         norm_after = policy.lora_norm()
         m["rank"] = rank
         m["num_nodes"] = num_nodes
+        m["run_id"] = run_id
         m["epoch"] = step * cps // max(1, total)
         m["case_offset"] = step * cps
         m["sync_seconds"] = round(sync_seconds, 2)
         if sync_detail:
-            m["fedavg_mode"] = sync_detail.get("mode")
-            m["fedavg_skipped"] = int(bool(sync_detail.get("skipped")))
-            m["fedavg_ranks"] = len(sync_detail.get("ranks") or [])
-            m["fedavg_seconds"] = sync_detail.get("sync_seconds")
+            if sync_detail.get("mode") == "fedavg":
+                m["fedavg_mode"] = "fedavg"
+                m["fedavg_skipped"] = int(bool(sync_detail.get("skipped")))
+                m["fedavg_ranks"] = len(sync_detail.get("ranks") or [])
+                m["fedavg_seconds"] = sync_detail.get("sync_seconds")
+            else:
+                # M3: single-node AdapterSync is not a FedAvg round.
+                m["vllm_adapter_mode"] = sync_detail.get("mode")
+                m["vllm_adapter_load_seconds"] = sync_detail.get("load_seconds")
+                m["vllm_adapter_save_seconds"] = sync_detail.get("save_seconds")
+                m["vllm_sync_seconds"] = sync_detail.get("sync_seconds")
         m["lora_norm_before"] = round(norm_before, 9)
         m["lora_norm_after"] = round(norm_after, 9)
         m["lora_norm_delta"] = round(norm_after - norm_before, 9)
         m["lr"] = args.lr
-        if step == 0:
+        m["kl_coef"] = _klc
+        m["ref_kl"] = int(bool(getattr(trainer, "ref_kl", False)))
+        # F6: every silent degradation is a field, every step.
+        m.update(backend_info)
+        if vr is not None:
+            cur = vr.counters_snapshot()
+            m["vllm_alive"] = int(bool(vr.alive()))
+            m["vllm_eager"] = int(bool(vr.enforce_eager))
+            m["logprob_truncated"] = int(cur.get("logprob_truncated", 0)
+                                         - prev_ctr.get("logprob_truncated", 0))
+            m["vllm_no_token_ids"] = int(cur.get("no_token_ids", 0)
+                                         - prev_ctr.get("no_token_ids", 0))
+            prev_ctr = cur
+        else:
+            m["vllm_alive"] = 0
+            m["logprob_truncated"] = 0
+        m["vllm_respawns"] = vstate["respawns"]
+        if step == start_step:
             m["cases_file"] = os.path.abspath(str(args.cases))
             m["n_cases"] = int(getattr(args, "n_cases_all", total) or total)
+            m["resumed_from"] = getattr(args, "resume_from", None)
+            m["start_step"] = start_step
         if val_cases and _val_mod.should_eval(step, val_every):
             vm = _val_mod.eval_val_shard(
                 policy, rollout, val_cases, step=step,
@@ -550,19 +919,12 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
                   f"val_pf={vm.get('val_parse_fail')} val_cjk={vm.get('val_cjk')} "
                   f"val_tok={vm.get('val_tokens')} val_kl={vm.get('val_kl')} "
                   f"sec={vm.get('val_seconds')}", flush=True)
-        m["wall_seconds"] = round(time.time() - t0, 2)
-        mn_mod.rewrite_last_row(metrics_path, m)
-        mn_mod.append_shared_row(out_dir, m)
-        history.append(m)
-        print("[rl.mn] " + grpo_mod.GRPOTrainer.format_metrics(m), flush=True)
-        print(f"[rl.mn] step={step} rank={rank} case_offset={m['case_offset']} "
-              f"sync={m['sync_seconds']}s "
-              f"fedavg_skipped={m.get('fedavg_skipped')} "
-              f"lora_norm {norm_before:.9f} -> {norm_after:.9f}", flush=True)
 
         # ---- guards: blacklist poison cases, stop a dead run ----------------
         bad = m.pop("bad_cases", None) or []
         if bad:
+            # Only cases whose sampling failed twice with a case-level error
+            # reach here; infra failures are in infra_errors (F3).
             _record_bad_cases(bad, args)
             m["bad_cases_n"] = len(bad)
         patience = int(os.environ.get("RL_DEGENERATE_PATIENCE", "5"))
@@ -575,33 +937,65 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
         degenerate = degenerate + 1 if is_degenerate_step(m, floor) else 0
         if degenerate:
             m["degenerate_streak"] = degenerate
+        stop_reason = None
         if patience > 0 and degenerate >= patience:
-            log(f"[rl.guard] DEGENERATE_BREAK step={step} streak={degenerate}: "
-                f"every plan failed at the {floor:g} floor, advantage is 0 and the "
-                f"policy cannot recover. Stopping instead of burning the worker.")
-            try:
-                with open(os.path.join(out_dir, "DEGENERATE_STOP"), "w",
-                          encoding="utf-8") as f:
-                    f.write(json.dumps({"step": step, "streak": degenerate,
-                                        "mean_reward": m.get("mean_reward"),
-                                        "parse_fail_rate": m.get(
-                                            "parse_fail_rate")}) + "\n")
-            except OSError:
-                pass
-            break
+            stop_reason = (f"reward degenerate x{degenerate} (every plan on the "
+                           f"{floor:g} floor / zero advantage)")
+        util_reason = guard.update(m)       # F5 (+M6 gate, F2 fedavg skips)
+        stop_reason = stop_reason or util_reason
+
+        # ---- checkpoint (C2) -------------------------------------------------
+        t_ck = time.time()
+        saved = False
         # SAVE_EVERY=10 must write steps 0/10/20, not 9/19/29: an off-by-one
         # here meant the first checkpoint landed on step 9 and every later
         # one carried the "step+1" name, so resume-by-step never matched.
         if (int(args.save_every) > 0
-                and (step % int(args.save_every) == 0 or step == 0)):
+                and (step % int(args.save_every) == 0 or step == 0
+                     or stop_reason is not None)):
             policy.save_adapter(
                 os.path.join(rank_dir, f"adapter_step{step:03d}"))
-        if (step + 1) % 10 == 0 or step < 2:
+            saved = True
+        m["ckpt_seconds"] = round(time.time() - t_ck, 2)
+        t_pr = time.time()
+        if saved:
             _prune_step_adapters(rank_dir, keep=2)
-        if num_nodes > 1 and step >= 2:
+        if step >= 2:
             shutil.rmtree(os.path.join(args.rollout_root,
                                        f"step_{step - 2:03d}"),
                           ignore_errors=True)
+        if sampler is not None and sm_flush_every > 0 and (step + 1) % sm_flush_every == 0:
+            try:
+                sampler.flush()
+            except Exception as e:  # noqa: BLE001 - telemetry only
+                log(f"[rl.sched] sm flush failed: {e!r}")
+        m["prune_seconds"] = round(time.time() - t_pr, 2)
+        if prev_write_secs is not None:
+            m["metrics_write_seconds_prev"] = prev_write_secs
+        if stop_reason:
+            _stop(step, stop_reason, RC_DEGENERATE, m)
+        # C3: wall_seconds covers sync + step + val + ckpt + prune (only the
+        # O(1) append below is outside; it is reported on the next row).
+        m["wall_seconds"] = round(time.time() - t_iter, 2)
+        m["step_wall_seconds"] = round(time.time() - t0, 2)
+        t_w = time.time()
+        mn_mod.append_row(metrics_path, m)
+        if shared_metrics:
+            mn_mod.append_shared_row(out_dir, m)
+        prev_write_secs = round(time.time() - t_w, 3)
+        history.append(m)
+        print("[rl.mn] " + grpo_mod.GRPOTrainer.format_metrics(m), flush=True)
+        print(f"[rl.mn] step={step} rank={rank} case_offset={m['case_offset']} "
+              f"sync={m['sync_seconds']}s wall={m['wall_seconds']}s "
+              f"kl={m.get('kl')} sm_all={m.get('sm_mean_all_gpus')} "
+              f"nan_skip={m.get('nan_skip')} infra={m.get('infra_error_n')} "
+              f"fedavg_skipped={m.get('fedavg_skipped')} "
+              f"lora_norm {norm_before:.9f} -> {norm_after:.9f}", flush=True)
+        if stop_reason:
+            break
+    buf = getattr(trainer, "_async_rollout", None)
+    if buf is not None:
+        buf.close()
     return history
 
 
@@ -1076,7 +1470,11 @@ def main() -> int:
     ap.add_argument("--train-vision", action="store_true")
     ap.add_argument("--lr", type=float, default=1e-6)
     ap.add_argument("--eps", type=float, default=0.2)
-    ap.add_argument("--kl-coef", type=float, default=0.0)
+    ap.add_argument("--kl-coef", type=float,
+                    default=float(os.environ.get("KL_COEF", "0.0")),
+                    help="KL anchor coefficient; defaults to KL_COEF env so "
+                         "the PHASES launcher forwards it without an explicit "
+                         "flag (P0-1: silently 0 for a whole run before)")
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--policy-device", default=os.environ.get("POLICY_DEVICE"),
                     help="default: first gpu in --gpu-plan's policy role")
@@ -1103,14 +1501,32 @@ def main() -> int:
                          "(default: score_plan.py's best variant)")
     ap.add_argument("--rollout-root", default="/tmp/grpo_rollout")
     ap.add_argument("--out-root", default=os.path.join(REPO_ROOT, "outputs", "rl"))
-    ap.add_argument("--run-name", default=time.strftime("%Y%m%d_%H%M%S", time.gmtime()))
+    ap.add_argument("--run-name", default=None,
+                    help="output subdir under --out-root; default: a UTC "
+                         "timestamp so a re-submit never appends to the old "
+                         "step_metrics.jsonl (P0-3)")
     ap.add_argument("--save-every", type=int, default=1)
     ap.add_argument("--resume-from", default=None,
                     help="peft LoRA adapter dir to load before training "
-                         "(step chaining; missing/invalid path aborts)")
+                         "(step chaining; missing/invalid path aborts). When "
+                         "--start-step is omitted, the step in the "
+                         "adapter_stepNNN dir name drives the case cursor "
+                         "(P0-3 resume)")
+    ap.add_argument("--start-step", type=int, default=None,
+                    help="first step index of the per-step case cursor "
+                         "(default: inferred from --resume-from, else 0)")
+    ap.add_argument("--auto-resume", type=int, choices=[0, 1],
+                    default=int(os.environ.get("RL_AUTO_RESUME", "0") or 0),
+                    help="C4: resume weights + step/case cursor from the newest "
+                         "adapter_stepNNN every rank has (cursor loop only)")
     ap.add_argument("--overlap", type=int, choices=[0, 1],
                     default=int(os.environ.get("OVERLAP", "1")),
                     help="1: pipeline policy sampling with flux rendering")
+    ap.add_argument("--async-rollout", type=int, choices=[0, 1],
+                    default=int(os.environ.get("ASYNC_ROLLOUT", "0")),
+                    help="1: also prefetch the NEXT step's sampling+renders "
+                         "behind this step's update (1-step stale, off by "
+                         "default; see code/rl/async_buffer.py)")
     ap.add_argument("--policy-batch", type=int,
                     default=int(os.environ.get("POLICY_BATCH", "0")),
                     help="plans per generate call; 0=all G, 1=legacy serial loop")
@@ -1151,7 +1567,7 @@ def main() -> int:
                     help="node-local model dir the engine loads (default: "
                          "/mnt/local/localcache00/qwen3vl8b when present)")
     ap.add_argument("--vllm-gpu-util", type=float,
-                    default=float(os.environ.get("VLLM_GPU_UTIL", "0.55")),
+                    default=float(os.environ.get("VLLM_GPU_UTIL", "0.30")),
                     help="engine KV+weight budget as a fraction of the card; "
                          "0.40 is the P2-validated minimum for 8192/16")
     ap.add_argument("--vllm-max-seconds", type=int,
@@ -1200,6 +1616,34 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true",
                     help="CPU only: validate rank discovery + sharding")
     args = ap.parse_args()
+    # P0-3: auto-timestamp the run dir when --run-name is not given, and let
+    # --resume-from alone drive the case cursor (step in dir name + 1) unless
+    # --start-step was passed explicitly.  --auto-resume still overrides both
+    # below once it has found the newest step every rank shares.
+    if not args.run_name:
+        args.run_name = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+    if args.start_step is None:
+        _inferred = _adapter_step_from_path(args.resume_from)
+        args.start_step = _inferred + 1 if _inferred is not None else 0
+    args.start_step = max(0, int(args.start_step or 0))
+    args.stop_rc = 0
+
+    # A platform/launcher SIGTERM must run the finally-blocks below (stop the
+    # guarded vLLM engine, flush the SM trace) instead of killing the
+    # interpreter outright and orphaning the engine on its card.
+    try:
+        import signal as _signal
+
+        def _on_term(signum, _frame):
+            raise SystemExit(128 + int(signum))
+        _signal.signal(_signal.SIGTERM, _on_term)
+    except (ValueError, OSError):  # not the main thread / unsupported
+        pass
+
+    # Step-to-step double buffer (code/rl/async_buffer.py).  The scheduler
+    # reads ASYNC_ROLLOUT from the environment; keep the flag authoritative so
+    # --async-rollout 0 can turn a preset env var back off.
+    os.environ["ASYNC_ROLLOUT"] = "1" if int(args.async_rollout) else "0"
 
     if not args.cases:
         resolved = default_cases_path()
@@ -1238,6 +1682,29 @@ def main() -> int:
     rank_dir = (os.path.join(out_dir, f"rank{rank}")
                 if args.num_nodes > 1 else out_dir)
     os.makedirs(rank_dir, exist_ok=True)
+
+    # C4: resume (weights + step/case cursor) for the per-step cursor loop.
+    if args.mode == "train" and args.auto_resume:
+        rp = mn_mod.find_resume_point(out_dir, rank_dir, args.num_nodes)
+        if rp is not None:
+            args.resume_from = rp["adapter"]
+            args.start_step = int(rp["start_step"])
+            log(f"[rl.resume] RESUME rank={rank} from={rp['adapter']} "
+                f"start_step={args.start_step} "
+                f"case_offset={args.start_step * max(1, args.cases_per_step)}")
+        else:
+            log(f"[rl.resume] NO_RESUME_POINT rank={rank}: no adapter_stepNNN "
+                f"shared by all {args.num_nodes} rank(s); fresh start")
+    elif args.mode == "train" and args.resume_from:
+        # C4: single-rank RESUME=1 passes --resume-from while AUTO_RESUME is
+        # off; that IS a resume, so the old unconditional NO_RESUME line lied.
+        log(f"[rl.resume] RESUME_FROM rank={rank} from={args.resume_from} "
+            f"start_step={args.start_step} (auto-resume off)")
+    elif args.mode == "train":
+        log("[rl.resume] NO_RESUME (auto-resume off; a restart begins at "
+            "step 0 / case 0)")
+    requested_backend = args.rollout_backend
+    hf_fallback_reason = ""
 
     print_gpu_inventory()
     baseline_sm()
@@ -1341,6 +1808,7 @@ def main() -> int:
                 log(f"[vllm] VLLM_UNAVAILABLE ({why}); falling back to "
                     f"--rollout-backend hf for this run")
                 args.rollout_backend = "hf"
+                hf_fallback_reason = f"vllm_unavailable: {why}"
             else:
                 if args.vllm_venv != usable_py:
                     log(f"[vllm] using python {usable_py} ({why})")
@@ -1357,11 +1825,19 @@ def main() -> int:
             vllm_device = _cuda_index(args.vllm_gpu or args.vllm_device
                                       or args.policy_device)
             policy_gpu = _cuda_index(args.policy_device)
-            vllm_model = args.vllm_model
-            if not vllm_model:
-                cand = os.environ.get("VLLM_MODEL",
-                                      "/mnt/local/localcache00/qwen3vl8b")
-                vllm_model = cand if os.path.isdir(cand) else policy.model_dir
+            vllm_model = args.vllm_model or os.environ.get(
+                "VLLM_MODEL", "/mnt/local/localcache00/qwen3vl8b")
+            # B3: an explicit path is a request, not evidence that it exists.
+            # A stale VLLM_MODEL (e.g. /tmp/qwen3vl8b from an older pod
+            # image) used to skip this check and kill all 4 engines with
+            # NO_VLLM_STOP (rc=6). Fall back to the policy's weight dir --
+            # entry_grpo_debug.sh already points QWEN_VL_DIR at whatever was
+            # actually staged -- and make the fallback visible in the log.
+            if not os.path.isdir(vllm_model):
+                log(f"[vllm] VLLM_MODEL_FALLBACK requested={vllm_model!r} "
+                    f"is not a directory; using policy.model_dir="
+                    f"{policy.model_dir}")
+                vllm_model = policy.model_dir
             vllm = VllmRollout(
                 model_dir=vllm_model, port=args.vllm_port,
                 venv_py=args.vllm_venv, gpu_id=vllm_device,
@@ -1391,7 +1867,9 @@ def main() -> int:
                     # Let the dead engine release its VRAM before the retry,
                     # otherwise the guard aborts with rc=3 (card still busy).
                     time.sleep(15.0)
-                    os.environ["VLLM_ENFORCE_EAGER"] = "1"
+                    # M5: eager is a constructor argument of THIS engine only;
+                    # the process env is left alone so a later respawn goes
+                    # back to CUDA graphs.  vllm_eager=1 lands in every row.
                     retry = VllmRollout(
                         model_dir=vllm_model, port=args.vllm_port,
                         venv_py=args.vllm_venv, gpu_id=vllm_device,
@@ -1402,7 +1880,11 @@ def main() -> int:
                         log_dir=os.path.join(rank_dir, "vllm_guard_eager"),
                         gen_timeout=args.vllm_gen_timeout,
                         extra_args=args.vllm_extra_args,
-                        shared=(vllm_device == policy_gpu))
+                        shared=(vllm_device == policy_gpu),
+                        # M5: eager for this attempt only. Later respawns go
+                        # back to the CUDA-graph fast path (restart_eager), and
+                        # only fall back to eager again if that fails.
+                        enforce_eager=True, restart_eager=False)
                     t_ready = retry.start()
                     t_warm = retry.warmup()
                     vllm = retry
@@ -1417,17 +1899,21 @@ def main() -> int:
                         pass
                     vllm = None
                     args.rollout_backend = "hf"
+                    hf_fallback_reason = (f"eager_retry_failed: "
+                                          f"{type(e2).__name__}: {e2}")[:300]
             if vllm is not None:
                 policy = VllmPolicy(policy, vllm)  # type: ignore[assignment]
                 log(f"rollout= vllm port={args.vllm_port} "
                     f"device=cuda:{vllm_device} shared={vllm_device == policy_gpu} "
                     f"util={args.vllm_gpu_util} model={vllm_model} "
                     f"ready={t_ready:.1f}s warmup={t_warm:.1f}s")
+                args.vllm_gpu_util_effective = vllm.guard.gpu_util
                 if args.mode == "train":
                     # On-policy: before step s load the adapter saved after s-1.
                     adapter_sync = AdapterSync(
                         policy._policy, vllm, out_dir=rank_dir,
-                        resume_from=args.resume_from, readonly=False)
+                        resume_from=args.resume_from, readonly=False,
+                        start_step=args.start_step)
 
                     def _sync(step: int, _adapter=adapter_sync) -> float:
                         secs = float(_adapter(step) or 0.0)
@@ -1437,7 +1923,37 @@ def main() -> int:
                     _sync.last_detail = {}
                     sync_fn = _sync
                     log(f"rollout= vllm sync=per-step (on-policy) "
-                        f"adapter_dir={rank_dir}/adapter_stepNNN")
+                        f"adapter_dir={rank_dir}/adapter_stepNNN "
+                        f"local_hotload_dir={adapter_sync.local_dir}")
+
+        # F6: what actually runs, recorded on every step row.
+        args.backend_info = {
+            "vllm_backend_requested": requested_backend,
+            "vllm_backend_used": args.rollout_backend,
+            "hf_fallback": int(requested_backend == "vllm"
+                               and args.rollout_backend != "vllm"),
+        }
+        if hf_fallback_reason:
+            args.backend_info["hf_fallback_reason"] = hf_fallback_reason
+        if vllm is not None:
+            args.backend_info.update({
+                "vllm_eager": int(bool(vllm.enforce_eager)),
+                "vllm_gpu_util_requested": args.vllm_gpu_util,
+                "vllm_gpu_util_effective": vllm.guard.gpu_util,
+                "vllm_port": int(args.vllm_port),
+                "vllm_max_num_seqs": int(os.environ.get("VLLM_MAX_NUM_SEQS", "40") or 40),
+            })
+        log(f"[rl.backend] {json.dumps(args.backend_info, ensure_ascii=False)}")
+        if (args.backend_info["hf_fallback"] and args.mode == "train"
+                and str(os.environ.get("RL_REQUIRE_VLLM", "0")).strip().lower()
+                in ("1", "true", "yes", "on")):
+            log(f"[rl.guard] NO_VLLM_STOP: RL_REQUIRE_VLLM=1 but the run fell "
+                f"back to HF ({hf_fallback_reason}); refusing a ~4x slower "
+                f"silent run")
+            _write_stop_marker([out_dir, rank_dir], {
+                "rank": rank, "reason": hf_fallback_reason, "rc": RC_NO_VLLM},
+                name="NO_VLLM_STOP")
+            return RC_NO_VLLM
 
         # Multi-node: equal-weight LoRA averaging at round boundaries; the
         # ordinary per-step vLLM sync handles the steps in between.
@@ -1450,12 +1966,38 @@ def main() -> int:
             def _sync_fed(step: int, _fed=fed, _base=base_sync) -> float:
                 if _fed.boundary(step):
                     secs = float(_fed(step) or 0.0)
-                    _sync_fed.last_detail = dict(_fed.last_detail or {})
+                    detail = dict(_fed.last_detail or {})
+                    if detail.get("skipped") and _base is not None:
+                        # F2: a skipped round never calls sync_adapter, so the
+                        # engine would sample step s with step s-2's adapter.
+                        # Fall back to the ordinary per-step local sync so
+                        # vLLM always holds the newest local weights. Keep the
+                        # fedavg detail (skipped=1 stays visible to RunGuard)
+                        # and add where the adapter actually came from.
+                        secs += float(_base(step) or 0.0)
+                        base_detail = dict(
+                            getattr(_base, "last_detail", {}) or {})
+                        detail["adapter_sync_seconds"] = base_detail.get(
+                            "sync_seconds")
+                        detail["adapter_sync_mode"] = base_detail.get("mode")
+                        detail["adapter_sync_adapter"] = base_detail.get(
+                            "adapter")
+                        detail["fedavg_fallback_adapter_sync"] = 1
+                        log(f"[multi-node] fedavg step={step} skipped; fell "
+                            f"back to local adapter sync")
+                    _sync_fed.last_detail = detail
                 elif _base is not None:
                     secs = float(_base(step) or 0.0)
                     _sync_fed.last_detail = dict(
                         getattr(_base, "last_detail", {}) or {})
                 else:
+                    # B2: multi-node HF mode has no per-step AdapterSync, so a
+                    # non-boundary step has nothing to report. Without this
+                    # reset the daemon kept advertising the previous FedAvg
+                    # round's detail ({"mode": "fedavg", ...}) on every step,
+                    # so one skipped round tripped fedavg_skip x2 one step
+                    # early and mislabelled all non-boundary rows.
+                    _sync_fed.last_detail = {}
                     return 0.0
                 return secs
 
@@ -1538,6 +2080,12 @@ def main() -> int:
                         log(f"train: per-step case cursor cases={len(cases)} "
                             f"cases_per_step={args.cases_per_step} "
                             f"G={args.group_size} max_steps={args.max_steps}")
+                        if args.num_nodes > 1:
+                            bar = mn_mod.start_barrier(
+                                out_dir, rank, args.num_nodes,
+                                timeout=float(os.environ.get(
+                                    "RL_START_BARRIER_TIMEOUT", "2400")))
+                            args.backend_info.update(bar)
                         history = run_multinode(
                             policy, engine, cases, out_dir, rank_dir, args,
                             sampler=sampler, sync_fn=sync_fn)
@@ -1568,8 +2116,10 @@ def main() -> int:
                 with open(os.path.join(rank_dir, "summary.json"), "w",
                           encoding="utf-8") as f:
                     json.dump({"args": vars(args), "history": history}, f,
-                              ensure_ascii=False, indent=2)
-                rc = 0
+                              ensure_ascii=False, indent=2, default=str)
+                # F3: a guard stop (DEGENERATE_STOP / INFRA_STOP) is a failed
+                # run, never rc=0 -> ALL_DONE.
+                rc = int(getattr(args, "stop_rc", 0) or 0)
     finally:
         if vllm is not None:
             try:

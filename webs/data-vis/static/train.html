@@ -424,7 +424,7 @@ function renderTiles(recs) {
   const meta = state.metaByRun[state.run] || {};
   const last = recs.length ? recs[recs.length - 1] : null;
   const status = meta.status || "stopped";
-  const statusText = status === "running" ? "运行中" : "疑似停";
+  const statusText = status === "running" ? "运行中" : (status === "staging" ? "启动中" : "疑似停");
   const rankCount = meta.rank_count || (state.runs.find(r => r.run === state.run) || {}).rank_count || 1;
   const steps = meta.steps !== undefined ? meta.steps : recs.length;
   const reward = last ? pick(last, F.reward) : null;
@@ -439,8 +439,8 @@ function renderTiles(recs) {
   ];
   document.getElementById("tiles").innerHTML = tiles.map(([k, v]) => `<div class="tile"><div class="k">${esc(k)}</div>${v}</div>`).join("");
   const badge = document.getElementById("statusBadge");
-  badge.className = "badge " + (status === "running" ? "running" : (meta.age_seconds != null && meta.age_seconds > 3600 ? "idle" : "stopped"));
-  badge.textContent = (status === "running" ? "运行中" : "疑似停") + (meta.updated ? " · 更新于 " + meta.updated : "");
+  badge.className = "badge " + (status === "running" ? "running" : (status === "staging" ? "running" : (meta.age_seconds != null && meta.age_seconds > 3600 ? "idle" : "stopped")));
+  badge.textContent = (status === "running" ? "运行中" : (status === "staging" ? "启动中" : "疑似停")) + (meta.updated ? " · 更新于 " + meta.updated : "");
 }
 
 /* ---------- 数据加载 ---------- */
@@ -465,7 +465,7 @@ async function loadRuns() {
   if (urlRun && state.runs.some(r => r.run === urlRun)) state.run = urlRun;
   else if (!state.run || !state.runs.some(r => r.run === state.run)) state.run = state.runs[0].run;
   sel.innerHTML = state.runs.map(r => {
-    const tag = r.status === "running" ? "● " : "○ ";
+    const tag = r.status === "running" ? "● " : (r.status === "staging" ? "◐ " : "○ ");
     return `<option value="${esc(r.run)}"${r.run === state.run ? " selected" : ""}>${tag}${esc(r.run)}（${r.steps} 步${r.rank_count > 1 ? " · " + r.rank_count + " rank" : ""}）</option>`;
   }).join("");
 }

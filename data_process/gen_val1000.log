@@ -1,0 +1,71 @@
+[0] 1000 carousels -> data/carousel_reward/20261001_20261030_feed/carousel_query_cache
+[gen] 20/1000 ok=11 skip=9 38s
+[WARN] gen_and_score failed: JSONDecodeError: Expecting ',' delimiter: line 3 column 50 (char 52)
+[gen] 40/1000 ok=31 skip=9 59s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 3 column 56 (char 58)
+[gen] 60/1000 ok=51 skip=9 101s
+[gen] 80/1000 ok=71 skip=9 101s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 3 column 45 (char 47)
+[gen] 100/1000 ok=91 skip=9 132s
+[gen] 120/1000 ok=111 skip=9 157s
+[WARN] gen_and_score failed: JSONDecodeError: Unterminated string starting at: line 105 column 15 (char 4365)
+[gen] 140/1000 ok=131 skip=9 188s
+[gen] 160/1000 ok=151 skip=9 192s
+[gen] 180/1000 ok=171 skip=9 192s
+[gen] 200/1000 ok=191 skip=9 238s
+[gen] 220/1000 ok=211 skip=9 244s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 5 column 6 (char 62)
+[gen] 240/1000 ok=231 skip=9 282s
+[gen] 260/1000 ok=251 skip=9 304s
+[gen] 280/1000 ok=271 skip=9 328s
+[gen] 300/1000 ok=291 skip=9 340s
+[gen] 320/1000 ok=311 skip=9 340s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 4 column 118 (char 171)
+[gen] 340/1000 ok=331 skip=9 380s
+[gen] 360/1000 ok=351 skip=9 380s
+[WARN] gen_and_score failed: JSONDecodeError: Expecting ',' delimiter: line 3 column 45 (char 47)
+[gen] 380/1000 ok=371 skip=9 428s
+[gen] 400/1000 ok=391 skip=9 435s
+[gen] 420/1000 ok=411 skip=9 439s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 3 column 57 (char 59)
+[gen] 440/1000 ok=431 skip=9 471s
+[gen] 460/1000 ok=451 skip=9 474s
+[WARN] gen_and_score failed: RuntimeError: chat failed: HTTP 500
+[WARN] gen_and_score failed: JSONDecodeError: Expecting ',' delimiter: line 3 column 38 (char 40)
+[WARN] gen_and_score failed: RuntimeError: chat failed: HTTP 500
+[gen] 480/1000 ok=471 skip=9 521s
+[gen] 500/1000 ok=491 skip=9 530s
+[gen] 520/1000 ok=511 skip=9 539s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 7 column 114 (char 186)
+[gen] 540/1000 ok=531 skip=9 574s
+[gen] 560/1000 ok=551 skip=9 584s
+[gen] 580/1000 ok=571 skip=9 600s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 5 column 26 (char 194)
+[gen] 600/1000 ok=591 skip=9 621s
+[gen] 620/1000 ok=611 skip=9 662s
+[gen] 640/1000 ok=631 skip=9 686s
+[gen] 660/1000 ok=651 skip=9 711s
+[gen] 680/1000 ok=671 skip=9 711s
+[gen] 700/1000 ok=691 skip=9 732s
+[gen] 720/1000 ok=711 skip=9 773s
+[gen] 740/1000 ok=731 skip=9 773s
+[gen] 760/1000 ok=751 skip=9 791s
+[WARN] gen_and_score failed: JSONDecodeError: Unterminated string starting at: line 19 column 60 (char 3071)
+[gen] 780/1000 ok=771 skip=9 828s
+[WARN] gen_and_score failed: JSONDecodeError: Unterminated string starting at: line 5 column 79 (char 474)
+[WARN] gen_and_score failed: JSONDecodeError: Expecting ',' delimiter: line 10 column 66 (char 1262)
+[gen] 800/1000 ok=791 skip=9 905s
+[gen] 820/1000 ok=811 skip=9 905s
+[gen] 840/1000 ok=831 skip=9 905s
+[gen] 860/1000 ok=851 skip=9 905s
+[gen] 880/1000 ok=871 skip=9 920s
+[WARN] gen_and_score failed: JSONDecodeError: Invalid control character at: line 4 column 148 (char 499)
+[gen] 900/1000 ok=891 skip=9 957s
+[gen] 920/1000 ok=911 skip=9 969s
+[gen] 940/1000 ok=931 skip=9 987s
+[gen] 960/1000 ok=951 skip=9 998s
+[gen] 980/1000 ok=971 skip=9 1175s
+[gen] 1000/1000 ok=991 skip=9 1175s
+[done] 1000 carousels -> data/carousel_reward/20261001_20261030_feed/carousel_query_gen_val1000.json | full_5x4=998 | warnings={'generation_empty': 15, 'extra_empty': 2, 'short_高相关': 2, 'short_中相关': 2, 'short_低相关': 2, 'short_不相关': 2}
+[scores] data/carousel_reward/20261001_20261030_feed/carousel_query_gen_val1000_scores.json
+[usage] {'gemini-3.6-flash': {'calls': 1080, 'prompt_tokens': 3078566, 'completion_tokens': 2568340}}

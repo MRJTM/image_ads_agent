@@ -29,7 +29,11 @@ import base64
 import io
 import json
 import os
+import hashlib
+import shutil
 import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -54,6 +58,31 @@ def _cuda_index(value: Any) -> int:
     return int(str(value).split(":")[-1])
 
 
+_FALSY = ("", "0", "false", "no", "off")
+
+
+def env_flag(name: str, default: str = "0") -> bool:
+    """M4: tolerant boolean env parse ("true"/"1"/"on" -> True).
+
+    ``float(os.environ["VLLM_ENFORCE_EAGER"])`` used to raise ValueError on
+    "true" before the engine was ever started.
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        raw = default
+    return str(raw).strip().lower() not in _FALSY
+
+
+def eager_from_env() -> bool:
+    """Single source of truth for the eager default (F6: python == shell == 0)."""
+    return env_flag("VLLM_ENFORCE_EAGER", "0")
+
+
+def global_sweep_enabled() -> bool:
+    """False under the local 4-rank launcher: never pkill other ranks' engines."""
+    return env_flag("VLLM_GLOBAL_SWEEP", "1")
+
+
 # ---------------------------------------------------------------------------
 # Engine lifecycle (always through the guarded launcher)
 # ---------------------------------------------------------------------------
@@ -66,7 +95,9 @@ class VllmGuard:
                  shared: bool = False,
                  extra_args: str = "",
                  vllm_py: Optional[str] = None,
-                 max_gpu_gb: Optional[float] = None):
+                 max_gpu_gb: Optional[float] = None,
+                 enforce_eager: Optional[bool] = None,
+                 restart_eager: Optional[bool] = None):
         self.device = int(device)
         self.port = int(port)
         self.guard_script = guard_script
@@ -74,12 +105,27 @@ class VllmGuard:
         self.max_seconds = int(max_seconds)
         self.log_dir = log_dir
         self.shared = bool(shared)
+        # M5: eager is an explicit constructor argument now; the retry path
+        # used to set os.environ["VLLM_ENFORCE_EAGER"]="1" for the rest of the
+        # process, so every later restart silently stayed in eager mode.
+        self.enforce_eager = (eager_from_env() if enforce_eager is None
+                              else bool(enforce_eager))
+        # M5: `enforce_eager=True` is a one-shot rescue for the first start of
+        # this engine. `restart()` relaunches with the mode the caller really
+        # asked for (normally CUDA graphs) unless restart_eager says otherwise,
+        # so one failed capture never pins every respawn to eager forever.
+        self.restart_eager = (self.enforce_eager if restart_eager is None
+                              else bool(restart_eager))
+        self.requested_gpu_util = float(gpu_util)
         # CUDA-graph capture needs ~44 GB on an 8B-VL model (measured: 0.40 dies
         # during capture, 0.55 succeeds).  On an exclusive card we can always
         # afford that, so bump instead of silently losing the fast path; when the
         # card is shared with the policy we leave the caller's budget alone.
-        if (not self.shared and float(os.environ.get("VLLM_ENFORCE_EAGER", "0")) == 0
-                and self.gpu_util < 0.55):
+        # The effective value is reported (vllm_gpu_util_effective) so a 0.30
+        # request that got bumped is visible in step_metrics.
+        if (not self.shared and not self.enforce_eager
+                and self.gpu_util < 0.55
+                and not env_flag("VLLM_GPU_UTIL_STRICT", "0")):
             log(f"gpu_util {self.gpu_util:.2f} -> 0.55 (exclusive card + CUDA graphs)")
             self.gpu_util = 0.55
         self.extra_args = (extra_args if extra_args is not None
@@ -154,13 +200,16 @@ class VllmGuard:
             # Runtime register/unregister is what makes the 0.2s hot swap
             # possible; without it /v1/load_lora_adapter returns 400.
             "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "1",
+            # F6: always explicit, so the shell can never pick its own default.
+            "VLLM_ENFORCE_EAGER": "1" if self.enforce_eager else "0",
         })
         if self.shared:
             env["ALLOW_SHARED"] = "1"
         cmd = ["bash", self.guard_script, str(self.device), str(model_dir),
                str(self.port), str(self.max_seconds)]
         log(f"[vllm] start device={self.device} port={self.port} "
-            f"util={self.gpu_util} shared={self.shared} vram_cap={engine_cap:.0f}G "
+            f"util={self.gpu_util} eager={int(self.enforce_eager)} "
+            f"shared={self.shared} vram_cap={engine_cap:.0f}G "
             f"lora_args={self.extra_args!r} model={model_dir}")
         self._proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL)
@@ -210,10 +259,17 @@ class VllmGuard:
         while time.time() - t0 < 30 and self._port_open():
             time.sleep(1.0)
         if self._port_open():
-            log(f"[vllm] WARN port {self.port} still open; sweeping EngineCore")
-            subprocess.run(["pkill", "-9", "-f", "VLLM::EngineCore"],
-                           capture_output=True)
-            time.sleep(2.0)
+            if global_sweep_enabled():
+                log(f"[vllm] WARN port {self.port} still open; sweeping EngineCore")
+                subprocess.run(["pkill", "-9", "-f", "VLLM::EngineCore"],
+                               capture_output=True)
+                time.sleep(2.0)
+            else:
+                # Local multi-rank: the other engines on this pod are alive and
+                # healthy; only this guard's process group may be killed (the
+                # guard's EXIT trap already did that).
+                log(f"[vllm] WARN port {self.port} still open; global sweep "
+                    f"disabled (VLLM_GLOBAL_SWEEP=0), leaving other engines")
         log(f"[vllm] stopped ({(time.time() - t0):.1f}s)")
         self._proc = None
 
@@ -264,7 +320,9 @@ class VllmRollout:
                  gpu_util: float = 0.40, guard_script: str = DEFAULT_GUARD,
                  shared: bool = False, max_seconds: int = 7200,
                  log_dir: str = "/tmp/vllm_guard", gen_timeout: float = 900.0,
-                 extra_args: str = "", max_gpu_gb: Optional[float] = None):
+                 extra_args: str = "", max_gpu_gb: Optional[float] = None,
+                 enforce_eager: Optional[bool] = None,
+                 restart_eager: Optional[bool] = None):
         self.initial_model_dir = model_dir
         self.port = int(port)
         self.timeout = float(timeout if timeout is not None
@@ -276,11 +334,31 @@ class VllmRollout:
         self.adapter_name: Optional[str] = None
         self.adapter_seconds: Dict[str, float] = {}
         self.prompt_checks = 0
+        # F6: silent-degradation counters (cumulative; run_multinode reports
+        # the per-step delta).  Guarded by a lock because C9 samples the cases
+        # of one group concurrently.
+        self._ctr_lock = threading.Lock()
+        self.counters: Dict[str, int] = {"logprob_truncated": 0,
+                                         "no_token_ids": 0,
+                                         "requests": 0}
         self.guard = VllmGuard(
             device=_cuda_index(gpu_id), port=port, guard_script=guard_script,
             gpu_util=gpu_util, max_seconds=max_seconds, log_dir=log_dir,
             shared=shared, extra_args=extra_args, vllm_py=venv_py,
-            max_gpu_gb=max_gpu_gb)
+            max_gpu_gb=max_gpu_gb, enforce_eager=enforce_eager,
+            restart_eager=restart_eager)
+
+    def _bump(self, key: str, n: int = 1) -> None:
+        with self._ctr_lock:
+            self.counters[key] = self.counters.get(key, 0) + int(n)
+
+    def counters_snapshot(self) -> Dict[str, int]:
+        with self._ctr_lock:
+            return dict(self.counters)
+
+    @property
+    def enforce_eager(self) -> bool:
+        return bool(self.guard.enforce_eager)
 
     # -- engine --------------------------------------------------------
     def start(self, model_dir: Optional[str] = None) -> float:
@@ -289,9 +367,38 @@ class VllmRollout:
     def stop(self, wait: float = 90.0) -> None:
         self.guard.stop(wait=wait)
 
-    def restart(self, model_dir: str) -> float:
+    def restart(self, model_dir: Optional[str] = None) -> float:
+        """Stop + start; the fresh engine has no adapter loaded (F3 respawn).
+
+        M5: an eager start is a one-shot rescue, not a permanent mode. The
+        respawn runs with ``guard.restart_eager`` (the mode the caller
+        originally asked for, i.e. CUDA graphs). Only if that start fails do
+        we fall back to eager and pin it, so a genuine CUDA-graph limitation
+        costs one extra attempt instead of being retried on every respawn.
+        """
         self.stop()
-        return self.start(model_dir)
+        self.adapter_name = None
+        self.model_name = self.served_name
+        md = model_dir or self.guard.model_dir or self.initial_model_dir
+        want = bool(self.guard.restart_eager)
+        if bool(self.guard.enforce_eager) == want:
+            return self.start(md)
+        self.guard.enforce_eager = want
+        try:
+            return self.start(md)
+        except Exception as e:  # noqa: BLE001
+            if want:
+                raise
+            log(f"[vllm] respawn without CUDA graphs failed "
+                f"({type(e).__name__}: {e}); retrying with --enforce-eager")
+            self.guard.enforce_eager = True
+            self.guard.restart_eager = True
+            try:
+                self.stop()
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(15.0)
+            return self.start(md)
 
     def alive(self) -> bool:
         return self.guard.alive()
@@ -437,6 +544,7 @@ class VllmRollout:
         if seed is not None:
             payload["seed"] = int(seed) & 0x7FFFFFFF
         t0 = time.time()
+        self._bump("requests")
         resp = self._request("/v1/chat/completions", payload)
         secs = time.time() - t0
         if "choices" not in resp:
@@ -456,6 +564,7 @@ class VllmRollout:
                 # Old server: no ids.  Ratios need token ids, so degrade
                 # loudly instead of silently pairing the wrong tokens.
                 log("[vllm] WARN choice without token_ids; text-only sample")
+                self._bump("no_token_ids")
                 ids = []
                 lps: List[float] = []
             else:
@@ -465,6 +574,7 @@ class VllmRollout:
                     n = min(len(lps), len(ids))
                     log(f"[vllm] WARN logprob/token mismatch "
                         f"{len(lps)} vs {len(ids)}; truncating to {n}")
+                    self._bump("logprob_truncated")
                     ids, lps = ids[:n], lps[:n]
             samples.append({
                 "index": int(ch.get("index", len(samples))),
@@ -498,6 +608,13 @@ class VllmPolicy:
         self._rollout = rollout
         rollout.prompt_builder = policy.build_prompt
         self._prompt_checked = False
+        # C9: scheduler samples one group's cases on 2 threads. The HF
+        # tokenizer/processor is shared state; the current transformers build
+        # only borrows it, but a future padding/truncation path would raise
+        # `RuntimeError: Already borrowed` -- an error that is NOT in
+        # _INFRA_PATTERNS and would blacklist a healthy case. Two lines of
+        # lock make that impossible.
+        self._encode_lock = threading.Lock()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._policy, name)
@@ -510,7 +627,8 @@ class VllmPolicy:
         res = self._rollout.sample_case(
             case, group_size=group_size, temperature=temperature,
             top_p=top_p, max_new_tokens=self._policy.max_new_tokens, seed=seed)
-        inputs = self._policy.encode(res["messages"], res["images"])
+        with self._encode_lock:
+            inputs = self._policy.encode(res["messages"], res["images"])
         hf_len = int(inputs["input_ids"].shape[1])
         vllm_len = res.get("prompt_len")
         if not self._prompt_checked and vllm_len:
@@ -550,6 +668,22 @@ class VllmPolicy:
         }
 
 
+def default_local_adapter_dir(out_dir: str) -> Optional[str]:
+    """Node-local scratch for per-step hot-load adapters (C2).
+
+    ``RL_ADAPTER_LOCAL_DIR`` overrides; ``RL_ADAPTER_LOCAL_DIR=off`` keeps the
+    legacy shared-disk behavior.  The default is unique per rank dir so four
+    local ranks never share it.
+    """
+    raw = os.environ.get("RL_ADAPTER_LOCAL_DIR")
+    if raw is not None and raw.strip().lower() in ("off", "0", "none", ""):
+        return None
+    tag = hashlib.md5(os.path.abspath(out_dir).encode()).hexdigest()[:12]
+    root = raw.strip() if raw else os.path.join(tempfile.gettempdir(),
+                                                "rl_adapters")
+    return os.path.join(root, tag)
+
+
 # ---------------------------------------------------------------------------
 # On-policy adapter sync: previous step's adapter -> hot load
 # ---------------------------------------------------------------------------
@@ -564,20 +698,37 @@ class AdapterSync:
     Adapter directories live under the shared run root (``outputs/rl/<run>/``);
     rank0 is the only writer.  Multi-node peer ranks must never call this with
     ``RL_ADAPTER_READONLY=1``.
+
+    C2: when the scheduler did NOT checkpoint step ``s-1`` (``SAVE_EVERY>1``),
+    the hot-load copy goes to node-local disk (``local_dir``; vLLM runs on the
+    same pod and only needs to read it) instead of 167 MB/step over bytenas.
+    Only the newest ``keep_local`` local copies are kept.
     """
 
     def __init__(self, policy: Any, rollout: VllmRollout, out_dir: str,
                  resume_from: Optional[str] = None,
                  save_fn: Optional[Callable[[str], None]] = None,
-                 readonly: bool = False):
+                 readonly: bool = False,
+                 local_dir: Optional[str] = None,
+                 keep_local: int = 2,
+                 start_step: int = 0):
         self.policy = policy
         self.rollout = rollout
         self.out_dir = out_dir
         self.resume_from = os.path.abspath(os.path.expanduser(
             str(resume_from))) if resume_from else None
+        # Round2 R4: the first step of a resumed run.  ``sync(step)`` there must
+        # load ``resume_from`` rather than assume "step-1 is already in place"
+        # (that adapter can live under another run dir, and a read-only peer
+        # rank cannot produce it), so keep the boundary explicit.
+        self.start_step = max(0, int(start_step or 0))
         self.save_fn = save_fn or policy.save_adapter
         self.readonly = bool(readonly or os.environ.get("RL_ADAPTER_READONLY") == "1")
         self.last_detail: Dict[str, Any] = {}
+        if local_dir is None:
+            local_dir = default_local_adapter_dir(out_dir)
+        self.local_dir = local_dir or None
+        self.keep_local = max(1, int(keep_local))
 
     def adapter_dir(self, step: int) -> str:
         # train.py writes steps/step_NNN/adapter_step000; the run_debug
@@ -598,9 +749,23 @@ class AdapterSync:
             raise RuntimeError(
                 f"adapter for step {step} missing at {path} and this rank is "
                 f"read-only; rank0 must produce it first")
+        if self.local_dir:
+            path = os.path.join(self.local_dir, f"adapter_step{step:03d}")
         t0 = time.time()
         self.save_fn(path)
+        if self.local_dir:
+            self._prune_local()
         return path, time.time() - t0
+
+    def _prune_local(self) -> None:
+        try:
+            hits = sorted((d for d in os.listdir(self.local_dir)
+                           if d.startswith("adapter_step")),
+                          key=lambda d: int(d[len("adapter_step"):] or 0))
+        except (OSError, ValueError):
+            return
+        for name in hits[:-self.keep_local]:
+            shutil.rmtree(os.path.join(self.local_dir, name), ignore_errors=True)
 
     def __call__(self, step: int) -> float:
         t0 = time.time()
@@ -609,7 +774,11 @@ class AdapterSync:
         save_secs = 0.0
         load_secs = 0.0
         name: Optional[str] = None
-        if step <= 0:
+        if step <= 0 or (self.resume_from and step == self.start_step):
+            # R4: the first step of a resumed run is the resume step, not
+            # "the newest adapter is already loaded".  Falling through to
+            # ``_ensure_adapter(step-1)`` here would look for a step that may
+            # not exist in this dir (or refuse on a read-only rank).
             if self.resume_from:
                 path, mode = self.resume_from, "resume"
             else:

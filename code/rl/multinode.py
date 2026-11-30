@@ -219,8 +219,14 @@ def epoch_steps(shard_size: int, cases_per_step: int) -> int:
 # ---------------------------------------------------------------------------
 # Shared metric rows (one O_APPEND write per row -> atomic on Linux)
 # ---------------------------------------------------------------------------
-def append_shared_row(run_root: str, row: Dict[str, Any]) -> None:
-    path = os.path.join(run_root, "step_metrics.jsonl")
+def append_row(path: str, row: Dict[str, Any]) -> None:
+    """C1: one complete jsonl row in a single O_APPEND write.
+
+    Either the whole line lands or nothing does; history is never rewritten,
+    so a kill -9 cannot truncate earlier rows and the cost is O(1) per step
+    (the old read-all/rewrite-all was O(N) per step on FUSE).
+    """
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
     try:
@@ -229,7 +235,24 @@ def append_shared_row(run_root: str, row: Dict[str, Any]) -> None:
         os.close(fd)
 
 
+def append_shared_row(run_root: str, row: Dict[str, Any]) -> None:
+    append_row(os.path.join(run_root, "step_metrics.jsonl"), row)
+
+
+def atomic_write_text(path: str, text: str) -> None:
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    os.replace(tmp, path)
+
+
 def rewrite_last_row(path: str, row: Dict[str, Any]) -> None:
+    """Legacy helper (no longer on the training path); atomic tmp+replace."""
     if not os.path.isfile(path):
         return
     with open(path, encoding="utf-8") as f:
@@ -237,8 +260,84 @@ def rewrite_last_row(path: str, row: Dict[str, Any]) -> None:
     if not lines:
         return
     lines[-1] = json.dumps(row, ensure_ascii=False)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    atomic_write_text(path, "\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# C4: resume point + F2: start barrier for local data-parallel ranks
+# ---------------------------------------------------------------------------
+def _adapter_steps(rank_dir: str) -> List[int]:
+    out: List[int] = []
+    try:
+        names = os.listdir(rank_dir)
+    except OSError:
+        return out
+    for d in names:
+        if not d.startswith("adapter_step"):
+            continue
+        try:
+            st = int(d[len("adapter_step"):])
+        except ValueError:
+            continue
+        p = os.path.join(rank_dir, d)
+        if (os.path.isfile(os.path.join(p, "adapter_config.json"))
+                and (os.path.isfile(os.path.join(p, "adapter_model.safetensors"))
+                     or os.path.isfile(os.path.join(p, "adapter_model.bin")))):
+            out.append(st)
+    return sorted(out)
+
+
+def find_resume_point(out_dir: str, rank_dir: str, num_nodes: int
+                      ) -> Optional[Dict[str, Any]]:
+    """Newest checkpoint step that EVERY rank has (None = fresh start).
+
+    Ranks checkpoint independently, so a kill can land between rank0 saving
+    step 40 and rank2 saving it.  Resuming each rank from its own newest
+    checkpoint would put the FedAvg boundaries of different ranks out of
+    phase (every round then times out -> 4 independent runs), so all ranks
+    resume from the newest step they share.
+    """
+    if num_nodes <= 1:
+        dirs = [rank_dir]
+    else:
+        dirs = [os.path.join(out_dir, f"rank{r}") for r in range(num_nodes)]
+    common: Optional[set] = None
+    for d in dirs:
+        steps = set(_adapter_steps(d))
+        common = steps if common is None else (common & steps)
+    if not common:
+        return None
+    step = max(common)
+    return {"step": int(step), "start_step": int(step) + 1,
+            "adapter": os.path.join(rank_dir, f"adapter_step{step:03d}")}
+
+
+def start_barrier(out_dir: str, rank: int, num_nodes: int,
+                  timeout: float = 2400.0, poll: float = 5.0) -> Dict[str, Any]:
+    """Every rank waits until all ranks finished loading (policy + vLLM).
+
+    Without it, a rank whose engine came up 10 minutes earlier trains alone
+    while the other cards sit at 0% SM, and both the FedAvg rounds and the
+    utilisation breaker (F5) see a lopsided cluster.  Timeout is not fatal.
+    """
+    t0 = time.time()
+    if num_nodes <= 1:
+        return {"barrier_seconds": 0.0, "barrier_ok": True}
+    bdir = os.path.join(out_dir, "ready")
+    os.makedirs(bdir, exist_ok=True)
+    own = os.path.join(bdir, f"rank{rank}")
+    _touch(own)
+    # Leftovers from an earlier attempt predate this launch: the local-DP
+    # launcher exports RL_LAUNCH_T0 (epoch seconds) before spawning ranks.
+    try:
+        min_mtime = float(os.environ.get("RL_LAUNCH_T0", "") or (t0 - 7200.0))
+    except ValueError:
+        min_mtime = t0 - 7200.0
+    wanted = [os.path.join(bdir, f"rank{r}") for r in range(num_nodes)]
+    ok = _wait_for(wanted, timeout, poll=poll, min_mtime=min_mtime)
+    secs = round(time.time() - t0, 1)
+    log(f"start-barrier rank={rank}/{num_nodes} ok={ok} waited={secs}s")
+    return {"barrier_seconds": secs, "barrier_ok": bool(ok)}
 
 
 # ---------------------------------------------------------------------------
@@ -354,7 +453,11 @@ class FedAvgSync:
         self.vllm = vllm
         self.timeout = float(timeout)
         self.keep_rounds = int(keep_rounds)
-        self.sync_root = os.path.join(run_root, "sync")
+        # F2: on a single pod (local data parallel) the round trip through
+        # bytenas (4x167 MB write + 4x167 MB read at ~3.5 MB/s) costs minutes;
+        # RL_SYNC_ROOT points it at node-local disk instead.
+        self.sync_root = (os.environ.get("RL_SYNC_ROOT", "").strip()
+                          or os.path.join(run_root, "sync"))
         self.last_detail: Dict[str, Any] = {}
 
     def boundary(self, step: int) -> bool:
@@ -399,12 +502,17 @@ class FedAvgSync:
     def __call__(self, step: int) -> float:
         t0 = time.time()
         # Anything written before this round started is a leftover from a
-        # previous attempt in the same run dir; never trust it. 120 s of clock
-        # skew between nodes is tolerated, stale files are hours old.
-        min_mtime = t0 - 120.0
+        # previous attempt in the same run dir; never trust it. The slack must
+        # cover real rank-to-rank skew plus the validation render window: a
+        # measured 4-rank drift of 143.9 s exceeded the old 120 s window, so
+        # rank0 waited the full timeout and SKIPPED the round. 1800 s is
+        # still far below the hours-old leftovers this guard targets.
+        mtime_slack_s = float(os.environ.get("RL_FEDAVG_MTIME_SLACK_S", "1800"))
+        min_mtime = t0 - mtime_slack_s
         detail: Dict[str, Any] = {
             "mode": "fedavg", "step": int(step), "skipped": False,
             "ranks": [], "missing": [], "merged": None,
+            "mtime_slack_s": mtime_slack_s,
         }
         base = os.path.join(self.sync_root, f"step{step:03d}")
         merged = os.path.join(base, "merged")
@@ -438,6 +546,11 @@ class FedAvgSync:
                 if not ok or _fresh_any([skipped_marker], min_mtime):
                     raise _SkipRound("merged adapter missing (rank0 skipped "
                                      "or timed out)")
+                # Same accounting as rank0: a non-rank0 row must also report
+                # how many ranks participated, otherwise fedavg_ranks reads 0
+                # on every follower and the metric lies.
+                detail["merged"] = merged
+                detail["ranks"] = list(range(self.num_nodes))
             import torch
             from peft import set_peft_model_state_dict
             state = _adapter_state(merged)

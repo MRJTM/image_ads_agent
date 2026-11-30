@@ -1650,6 +1650,27 @@ def _iter_metric_files(run_dir, limit=None):
         if os.path.isfile(rp):
             yield _rank_of(rd), None, rp
 
+    # 阶段目录布局：<run>/<TAG>/step_metrics.jsonl（如 overlap1_steps300）、或 <run>/<TAG>/rank*/…
+    for rd in names:
+        if rd == "steps" or rd.startswith("rank"):
+            continue
+        sub = os.path.join(run_dir, rd)
+        if not os.path.isdir(sub):
+            continue
+        f = os.path.join(sub, "step_metrics.jsonl")
+        if os.path.isfile(f):
+            yield 0, None, f
+        try:
+            subs = sorted(os.listdir(sub))
+        except OSError:
+            subs = []
+        for s in subs:
+            if not s.startswith("rank"):
+                continue
+            rp = os.path.join(sub, s, "step_metrics.jsonl")
+            if os.path.isfile(rp):
+                yield _rank_of(s), None, rp
+
 
 def _iter_progress_files(run_dir, limit=None):
     """兜底布局：<run>/train_progress.jsonl 或 <run>/rank*/train_progress.jsonl。"""
@@ -1717,6 +1738,24 @@ def _train_runs_meta():
             continue
         files = _metric_files(run_dir, limit=2000)
         if not files:
+            # staging/启动中：只有 probe.log 的在线任务也要出现在页面上
+            probe = os.path.join(run_dir, "probe.log")
+            if os.path.isfile(probe):
+                try:
+                    pmtime = os.path.getmtime(probe)
+                except OSError:
+                    pmtime = 0
+                page = now - pmtime if pmtime else None
+                result["runs"].append({
+                    "run": name,
+                    "mtime": pmtime,
+                    "updated": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(pmtime)) if pmtime else "",
+                    "age_seconds": round(page, 1) if page is not None else None,
+                    "status": "staging" if (page is not None and page <= TRAIN_STALE_SECONDS) else "stopped",
+                    "ranks": [0], "rank_count": 1, "steps": 0,
+                    "latest_step": None, "latest_reward": None, "latest_parse_fail": None,
+                    "staging": True,
+                })
             continue
         try:
             mtime = max(os.path.getmtime(p) for _, _, p in files)

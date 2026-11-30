@@ -19,12 +19,15 @@ Run:
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 RL_DIR = Path(__file__).resolve().parents[1]        # .../code/rl
 REPO = RL_DIR.parents[1]
@@ -80,7 +83,9 @@ class SampleIsolationTest(unittest.TestCase):
         cases = [{"carousel_id": "111"}, {"carousel_id": "222"}]
         policy = _FakePolicy(poison={"111"})
         scheduler._sample_group(policy, cases, 0, 0, 4, 1.0, 0.95, None, None)
-        self.assertEqual(policy.calls, ["111", "222"])
+        # F3 (fullreview 11-29): a case is only poison after 2 consecutive
+        # failed attempts, so "111" is tried twice before "222".
+        self.assertEqual(policy.calls, ["111", "111", "222"])
 
 
 class BlacklistTest(unittest.TestCase):
@@ -745,6 +750,163 @@ class RunStepPlanRMPoisonTest(_EnvCase):
                 trainer, [{"carousel_id": "111"}, {"carousel_id": "222"}], 0,
                 group_size=2, imgs_per_plan=2, overlap=overlap)
             self.assertEqual(stats["ratio_mean"], 1.0, overlap)
+
+
+class _ScriptedPolicyVarTokens:
+    """Like _ScriptedPolicy but each sample gets its own token count, so a
+    single plan in the group can be made to exceed PLAN_GATE_MAX_TOKENS
+    while the rest stay normal length."""
+
+    def __init__(self, texts, n_tokens_list):
+        self.texts = texts
+        self.n_tokens_list = n_tokens_list
+
+    def sample(self, case, group_size, temperature, top_p, seed,
+               batch_size=None):
+        return {"candidates": [],
+                "samples": [{"text": t, "token_ids": list(range(n)),
+                            "old_logprobs": [-0.1] * n}
+                           for t, n in zip(self.texts, self.n_tokens_list)]}
+
+
+class RunStepMaxTokensGateTest(_EnvCase):
+    """2026-11-29 length-inflation fix: PLAN_GATE_MAX_TOKENS gates a plan
+    BEFORE it risks max_new_tokens truncation, instead of only gating too-
+    short plans."""
+
+    ENV = {"PLAN_GATE": None, "PLAN_GATE_CJK": None,
+           "PLAN_GATE_MIN_CHARS": None, "PLAN_GATE_MIN_TOKENS": None,
+           "PLAN_GATE_MIN_WORDS": None, "PLAN_GATE_MAX_TOKENS": None,
+           "PLAN_GATE_MAX_CHARS": None, "PLAN_RM_FAIL_MARGIN": None,
+           "PLAN_RM_FAIL_REWARD": None, "PLAN_CONTENT_GUARD": None}
+
+    def test_overlong_plan_is_gated_floored_and_never_reaches_the_rm(self):
+        texts = [_plan_json(_LONG_ZH + "甲"),
+                 _plan_json(_LONG_ZH + "乙"),
+                 _plan_json(_LONG_ZH + "丙"),
+                 _plan_json(_LONG_ZH + "丁")]
+        # default PLAN_GATE_MAX_TOKENS=450; the 4th sample is over it, the
+        # other three are normal (250, same as every other test in this file).
+        n_tokens_list = [250, 250, 250, 451]
+        rm = _CallsPlanRM([2.0, 0.5, 1.0])
+        rollout = _PlanRMRollout(rm)
+        trainer = _StubAdvTrainer(
+            _ScriptedPolicyVarTokens(texts, n_tokens_list), rollout,
+            self._tmp.name)
+        stats = scheduler.run_step(
+            trainer, [{"carousel_id": "c1"}], 0, group_size=4,
+            imgs_per_plan=2, overlap=False)
+        # the RM saw exactly the three normal-length plans, never the
+        # over-long one.
+        self.assertEqual(len(rm.calls), 1)
+        self.assertEqual(len(rm.calls[0][1]), 3)
+        self.assertEqual(stats["gate_fail_n"], 1)
+        rewards = stats["rewards"]
+        self.assertEqual(rewards[:3], [2.0, 0.5, 1.0])
+        # floor = min(legit) - margin(default 1.0), same T2 floor as every
+        # other gate-fail path.
+        self.assertEqual(rewards[3], 0.5 - 1.0)
+        self.assertLess(rewards[3], min(rewards[:3]))
+
+
+class PlanGateMinTokensZeroTest(unittest.TestCase):
+    """2026-11-29: PLAN_GATE_MIN_TOKENS default is now 0 (was 200), so a
+    short-but-legitimate plan is no longer penalised for being short --
+    only for being a fragment or for being too long."""
+
+    def test_default_min_tokens_is_zero(self):
+        gate = scheduler.PlanGate.from_env({})
+        self.assertEqual(gate.min_tokens, 0)
+
+    def test_short_plan_120_tokens_passes_with_min_tokens_zero(self):
+        gate = scheduler.PlanGate.from_env({"PLAN_GATE_MIN_TOKENS": "0"})
+        zh = "这是一段完整的中文投放计划说明。" * 10  # same text as the
+        # pre-existing test_normal_chinese_plan_passes: cjk-clean, not a
+        # fragment, well over min_chars.
+        plan = {
+            "plan": zh,
+            "imgs": {"img1": {
+                "prompt": "clean modern lifestyle product shot vertical",
+                "ref": []}},
+        }
+        token_ids = list(range(120))
+        ok, reason = gate.check(plan, token_ids)
+        self.assertTrue(ok, reason)
+
+    def test_same_short_plan_would_have_failed_the_old_default(self):
+        # Documents the behavior change this fix makes: 120 < the old
+        # hardcoded default of 200.
+        gate = scheduler.PlanGate.from_env({"PLAN_GATE_MIN_TOKENS": "200"})
+        zh = "这是一段完整的中文投放计划说明。" * 10
+        plan = {
+            "plan": zh,
+            "imgs": {"img1": {
+                "prompt": "clean modern lifestyle product shot vertical",
+                "ref": []}},
+        }
+        ok, reason = gate.check(plan, list(range(120)))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "gate: tokens 120 < 200")
+
+
+class SingleNodeMetricsDedupTest(unittest.TestCase):
+    """2026-11-29 (I5): single-node run_debug.run_multinode must not append
+    each step's row twice into step_metrics.jsonl."""
+
+    def test_three_steps_write_exactly_three_lines(self):
+        policy = _FakePolicyStub()
+        args = SimpleNamespace(
+            node_rank=0, num_nodes=1, cases_per_step=1, max_steps=3,
+            sync_every=0, lr=1e-6, eps=0.2, kl_coef=0.0, group_size=2,
+            imgs_per_plan=1, temperature=1.0, top_p=0.95, seed=None,
+            overlap=False, case_batch=1, policy_batch=None,
+            save_every=1000, cases="<test>", rollout_root="/tmp/nonexistent")
+
+        def fake_run_step(trainer, chunk, step, *a, **kw):
+            # Mirrors the real scheduler.run_step: appends exactly one row
+            # to <trainer.out_dir>/step_metrics.jsonl -- unless the caller
+            # deferred the write (C1, fullreview 11-29), in which case the
+            # caller appends the single complete row itself.
+            m = {"parse_fail_rate": 0.0, "mean_reward": 1.0,
+                "fail_reward_used": -20.0, "step": step}
+            if getattr(trainer, "defer_metrics_row", False):
+                m["_defer_write"] = True
+                return m
+            with open(os.path.join(trainer.out_dir, "step_metrics.jsonl"),
+                      "a", encoding="utf-8") as f:
+                f.write(json.dumps(m) + "\n")
+            return m
+
+        class _FakeTrainerCls:
+            def __init__(self, policy, rollout, out_dir, **kw):
+                self.out_dir = out_dir
+
+            @staticmethod
+            def format_metrics(m):
+                return "metrics"
+
+        cases = [{"carousel_id": f"c{i}"} for i in range(3)]
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+                run_debug.grpo_mod, "GRPOTrainer", _FakeTrainerCls), \
+                mock.patch.object(run_debug.sched_mod, "run_step",
+                                  side_effect=fake_run_step):
+            hist = run_debug.run_multinode(policy, None, cases, out_dir=td,
+                                           rank_dir=td, args=args)
+            self.assertEqual(len(hist), 3)
+            path = os.path.join(td, "step_metrics.jsonl")
+            lines = [l for l in Path(path).read_text(encoding="utf-8")
+                    .splitlines() if l.strip()]
+            self.assertEqual(len(lines), 3)
+            steps = [json.loads(l)["step"] for l in lines]
+            self.assertEqual(steps, [0, 1, 2])
+
+
+class _FakePolicyStub:
+    def lora_norm(self) -> float:
+        return 1.0
+
+    def save_adapter(self, path: str) -> None:
+        pass
 
 
 if __name__ == "__main__":

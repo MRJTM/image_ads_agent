@@ -490,9 +490,12 @@ export GPU_PLAN FLUX_REPLICAS
 # GPU_PLAN may name a dedicated vLLM card ("0:policy,7:vllm,1-6:flux").
 # run_debug has no `vllm` role, so translate it into VLLM_GPU, which is what
 # --vllm-gpu defaults to (and what keeps vLLM off the policy card).
-if [ -z "${VLLM_GPU:-}" ]; then
+LOCAL_DP=${LOCAL_DP:-1}
+if [ -z "${VLLM_GPU:-}" ] && [ "$LOCAL_DP" -le 1 ]; then
+  # First vllm card only (a multi-rank plan lists one per rank; LOCAL_DP>1
+  # assigns those per rank below instead).
   VLLM_GPU=$(awk -F, '{for (i = 1; i <= NF; i++) { split($i, kv, ":");
-                        if (kv[2] == "vllm") print kv[1] }}' <<< "$GPU_PLAN")
+                        if (kv[2] == "vllm") { print kv[1]; exit } }}' <<< "$GPU_PLAN")
   VLLM_GPU=${VLLM_GPU%%+*}
   VLLM_GPU=${VLLM_GPU%%-*}
   [ -n "$VLLM_GPU" ] && echo "VLLM_GPU_FROM_PLAN=$VLLM_GPU" >> "$PLOG"
@@ -627,6 +630,132 @@ sleep 2
   du -sh /tmp/grpo_rollout 2>/dev/null || true
 } >> "$PLOG" 2>&1
 
+# ---------------------------------------------------------------------------
+# Phase arguments shared by the single-rank and the local-DP launch.
+# Fullreview 11-29 F1/C2/C8: KL_COEF / SAVE_EVERY / CASES_FILE used to be
+# silently dropped on this path (kl=0 for 400/400 steps, 167 MB adapter per
+# step, cases from whatever default resolved).  They are forwarded explicitly
+# now, and echoed to the probe log so a dropped knob is visible.
+# ---------------------------------------------------------------------------
+CASES_FILE=${CASES_FILE:-outputs/rl/_dataset_cache/train_cases.json}
+SAVE_EVERY=${SAVE_EVERY:-20}
+AUTO_RESUME=${AUTO_RESUME:-0}
+echo "PHASE_KNOBS kl_coef=${KL_COEF:-0} ref_kl=${RL_REF_KL:-0} clip=${CLIP:-0.2} temperature=${TEMPERATURE:-1.0} top_p=${TOP_P:-0.95} save_every=$SAVE_EVERY cases=$CASES_FILE auto_resume=$AUTO_RESUME local_dp=$LOCAL_DP val=${RL_VAL_CASES_FILE:-<unset>} val_every=${RL_VAL_EVERY:-100} vllm_max_num_seqs=${VLLM_MAX_NUM_SEQS:-40} vllm_gpu_util=${VLLM_GPU_UTIL:-0.30}" >> "$PLOG"
+if [ "$AUTO_RESUME" != "1" ] && [ "${RESUME:-0}" != "1" ]; then
+  # C4: explicit, so nobody assumes a re-submit continues the run.
+  echo "NO_RESUME (AUTO_RESUME=0: a restart begins at step 0 / case 0)" >> "$PLOG"
+fi
+case "${RL_REF_KL:-0}" in 1|true|yes|on) ;; *)
+  [ "${KL_COEF:-0}" != "0" ] && echo "WARN RL_REF_KL=${RL_REF_KL:-0}: KL anchors to the sampler (old_logprobs), not the frozen base" >> "$PLOG" ;;
+esac
+
+phase_args() {  # $1=OV $2=STEPS $3=run-name -> PHASE_ARGS
+  PHASE_ARGS=(--mode "$MODE"
+    --cases "$CASES_FILE"
+    --limit-cases "$LIMIT_CASES"
+    --group-size "$GROUP_SIZE"
+    --imgs-per-plan "$IMGS_PER_PLAN"
+    --max-steps "$2"
+    --overlap "$1"
+    --lr "${LR:-1.0e-6}"
+    --kl-coef "${KL_COEF:-0}"
+    --eps "${CLIP:-0.2}"
+    --temperature "${TEMPERATURE:-1.0}"
+    --top-p "${TOP_P:-0.95}"
+    --save-every "$SAVE_EVERY"
+    --auto-resume "$( [ "$AUTO_RESUME" = "1" ] && echo 1 || echo 0 )"
+    --seed "$SEED"
+    --policy-batch "$POLICY_BATCH"
+    --case-batch "$CASE_BATCH"
+    --policy-logprob-batch "$POLICY_LOGPROB_BATCH"
+    --policy-logprob-chunk "$POLICY_LOGPROB_CHUNK"
+    --ctr-device "$CTR_DEVICE"
+    --policy-device "$POLICY_DEVICE"
+    --flux-model "$FLUX_MODEL"
+    --reward-mode "$REWARD_MODE"
+    --heartbeat off
+    --run-name "$3"
+    --out-root "$M/outputs/rl"
+    --rollout-backend "${ROLLOUT_BACKEND:-hf}")
+  [ -n "${CASES_PER_STEP:-}" ] && PHASE_ARGS+=(--cases-per-step "$CASES_PER_STEP")
+  [ -n "${PLAN_RM_CKPT:-}" ] && PHASE_ARGS+=(--plan-rm-ckpt "$PLAN_RM_CKPT")
+  [ -n "${MAX_NEW_TOKENS:-}" ] && PHASE_ARGS+=(--max-new-tokens "$MAX_NEW_TOKENS")
+  return 0
+}
+
+# F2: local data parallel -- LOCAL_DP ranks on ONE pod, each owning one
+# policy card + one vLLM card taken pairwise from GPU_PLAN
+# ("0:policy,1:vllm,2:policy,3:vllm,...").  Every rank is a full run_debug.py
+# with --num-nodes $LOCAL_DP (RL_NODE_ID=localrN makes multinode.py treat the
+# processes as nodes), CUDA_VISIBLE_DEVICES=<policy>,<vllm> (so the in-process
+# plan is the plain "0:policy,1:vllm"), and its own VLLM_PORT -- a shared port
+# makes ranks 1..3 fail START and fall back to HF silently (report A, risk 1).
+# Fail-fast: the first rank exiting non-zero takes the others down.
+run_local_dp() {  # $1=OV $2=STEPS $3=TAG $4=PDIR -> sets RC
+  local ov=$1 steps=$2 tag=$3 pdir=$4
+  local pol vll
+  pol=($(awk -F, '{for(i=1;i<=NF;i++){split($i,kv,":"); if(kv[2]=="policy") print kv[1]}}' <<< "$GPU_PLAN"))
+  vll=($(awk -F, '{for(i=1;i<=NF;i++){split($i,kv,":"); if(kv[2]=="vllm") print kv[1]}}' <<< "$GPU_PLAN"))
+  if [ "${#pol[@]}" -ne "$LOCAL_DP" ] || [ "${#vll[@]}" -ne "$LOCAL_DP" ]; then
+    echo "LOCAL_DP_PLAN_MISMATCH local_dp=$LOCAL_DP policy=${pol[*]} vllm=${vll[*]} plan=$GPU_PLAN" >> "$PLOG"
+    RC=5; return
+  fi
+  local port_base=${VLLM_PORT_BASE:-${VLLM_PORT:-8127}}
+  local stride=${VLLM_PORT_STRIDE:-10}
+  local stagger=${LOCAL_DP_STAGGER:-20}
+  export RL_LAUNCH_T0=$(date +%s)
+  local sync_root="$STAGE_ROOT/rl_sync/$RUN_NAME/$tag"
+  mkdir -p "$sync_root"
+  local -a pids=()
+  local i
+  for ((i = 0; i < LOCAL_DP; i++)); do
+    phase_args "$ov" "$steps" "$RUN_NAME/$tag"
+    local port=$((port_base + stride * i))
+    echo "LOCAL_RANK_START rank=$i cvd=${pol[$i]},${vll[$i]} vllm_port=$port log=$pdir/run_r$i.log $(date -u +%H:%M:%S)" >> "$PLOG"
+    CUDA_VISIBLE_DEVICES="${pol[$i]},${vll[$i]}" \
+    RL_NODE_ID="localr$i" NODE_RANK="$i" \
+    VLLM_PORT="$port" VLLM_GPU=1 \
+    VLLM_GLOBAL_SWEEP=0 \
+    VLLM_CACHE_ROOT="$STAGE_ROOT/vllm_cache_r$i" \
+    RL_SYNC_ROOT="$sync_root" \
+    OMP_NUM_THREADS="${LOCAL_DP_OMP_THREADS:-16}" \
+    HEARTBEAT=off OVERLAP="$ov" FLUX_REPLICAS=0 \
+      "$PY" code/rl/run_debug.py "${PHASE_ARGS[@]}" \
+        --gpu-plan "0:policy,1:vllm" --flux-replicas 0 \
+        --num-nodes "$LOCAL_DP" --node-rank "$i" \
+        --sync-every "${SYNC_EVERY:-20}" \
+        --sync-timeout "${SYNC_TIMEOUT:-1200}" \
+        --rank-timeout "${RANK_TIMEOUT:-300}" \
+        --vllm-port "$port" --vllm-gpu 1 \
+        --rollout-root "/tmp/grpo_rollout_r$i" \
+        > "$pdir/run_r$i.log" 2>&1 &
+    pids+=($!)
+    [ "$i" -lt $((LOCAL_DP - 1)) ] && sleep "$stagger"
+  done
+  echo "LOCAL_DP_PIDS ${pids[*]}" >> "$PLOG"
+  RC=0
+  local alive rc_i j
+  while :; do
+    alive=0
+    for i in "${!pids[@]}"; do
+      [ -z "${pids[$i]}" ] && continue
+      if kill -0 "${pids[$i]}" 2>/dev/null; then alive=$((alive + 1)); continue; fi
+      wait "${pids[$i]}"; rc_i=$?
+      echo "LOCAL_RANK_END rank=$i rc=$rc_i $(date -u +%H:%M:%S)" >> "$PLOG"
+      pids[$i]=""
+      if [ "$rc_i" -ne 0 ] && [ "$RC" -eq 0 ]; then
+        RC=$rc_i
+        echo "LOCAL_DP_FAIL_FAST rank=$i rc=$rc_i; stopping the other ranks" >> "$PLOG"
+        for j in "${!pids[@]}"; do
+          [ -n "${pids[$j]}" ] && kill -TERM "${pids[$j]}" 2>/dev/null
+        done
+      fi
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep "${LOCAL_DP_POLL:-10}"
+  done
+}
+
 RC_ALL=0
 for phase in $PHASES; do
   NCOLON=$(awk -F: '{print NF-1}' <<< "$phase")
@@ -645,40 +774,63 @@ for phase in $PHASES; do
   PDIR="$OUT/$TAG"
   mkdir -p "$PDIR"
   echo "PHASE_START $TAG $(date -u +%H:%M:%S) replicas=$REP" >> "$PLOG"
-  # run_debug's --rollout-backend defaults to hf, so a single-node run only
-  # gets vLLM when the backend is forwarded explicitly.
-  EXTRA_ARGS=(--gpu-plan "$GPU_PLAN" --flux-replicas "$REP"
-              --rollout-backend "${ROLLOUT_BACKEND:-hf}")
-  [ -n "${CASES_PER_STEP:-}" ] && EXTRA_ARGS+=(--cases-per-step "$CASES_PER_STEP")
-  [ -n "${PLAN_RM_CKPT:-}" ] && EXTRA_ARGS+=(--plan-rm-ckpt "$PLAN_RM_CKPT")
-  [ -n "${GEN_DEVICE:-}" ] && EXTRA_ARGS+=(--gen-device "$GEN_DEVICE")
-  HEARTBEAT=off OVERLAP="$OV" FLUX_REPLICAS="$REP" "$PY" code/rl/run_debug.py \
-    --mode "$MODE" \
-    --limit-cases "$LIMIT_CASES" \
-    --group-size "$GROUP_SIZE" \
-    --imgs-per-plan "$IMGS_PER_PLAN" \
-    --max-steps "$STEPS" \
-    --overlap "$OV" \
-    --lr "${LR:-1.0e-6}" \
-    --seed "$SEED" \
-    --policy-batch "$POLICY_BATCH" \
-    --case-batch "$CASE_BATCH" \
-    --policy-logprob-batch "$POLICY_LOGPROB_BATCH" \
-    --policy-logprob-chunk "$POLICY_LOGPROB_CHUNK" \
-    --ctr-device "$CTR_DEVICE" \
-    --policy-device "$POLICY_DEVICE" \
-    "${EXTRA_ARGS[@]}" \
-    --flux-model "$FLUX_MODEL" \
-    --reward-mode "$REWARD_MODE" \
-    --heartbeat off \
-    --run-name "$RUN_NAME/$TAG" \
-    --out-root "$M/outputs/rl" \
-    > "$PDIR/run.log" 2>&1
-  RC=$?
+  if [ "$LOCAL_DP" -gt 1 ]; then
+    run_local_dp "$OV" "$STEPS" "$TAG" "$PDIR"
+  else
+    phase_args "$OV" "$STEPS" "$RUN_NAME/$TAG"
+    # run_debug's --rollout-backend defaults to hf, so a single-node run only
+    # gets vLLM when the backend is forwarded explicitly (in PHASE_ARGS).
+    EXTRA_ARGS=(--gpu-plan "$GPU_PLAN" --flux-replicas "$REP")
+    [ -n "${GEN_DEVICE:-}" ] && EXTRA_ARGS+=(--gen-device "$GEN_DEVICE")
+    # P0-3: RESUME=1 continues from the newest COMPLETE adapter instead of
+    # silently restarting at step 0.  run_debug derives start_step from the
+    # adapter_stepNNN name, so weights and the case cursor advance together;
+    # the search covers single-node ($PDIR/adapter_step*) and local-DP
+    # ($PDIR/rank*/adapter_step*) layouts.
+    #
+    # Round2 P0-2/P0-3: a SIGKILL in the middle of save_adapter leaves a torn
+    # adapter_stepNNN (dir + partial/no weights).  Picking it on the name alone
+    # crashed every resume in load_resume_adapter, forever.  Only directories
+    # holding BOTH adapter_config.json AND a weight file are candidates; the
+    # newest such step wins and torn ones are logged and skipped (the same
+    # completeness test multinode.find_resume_point applies).
+    if [ "${RESUME:-0}" = "1" ]; then
+      LAST_AD=""
+      AD_CANDS=$(ls -d "$PDIR"/adapter_step* "$PDIR"/rank*/adapter_step* \
+        2>/dev/null | awk -F/ '{n=$NF; sub(/^adapter_step/, "", n);
+                               if (n ~ /^[0-9]+$/) print n"\t"$0}' \
+        | sort -t"$(printf '\t')" -k1,1nr | cut -f2-)
+      while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        [ -d "$cand" ] || continue
+        if [ -f "$cand/adapter_config.json" ] && \
+           { [ -f "$cand/adapter_model.safetensors" ] || \
+             [ -f "$cand/adapter_model.bin" ]; }; then
+          LAST_AD="$cand"
+          break
+        fi
+        echo "PHASE_RESUME $TAG skip incomplete adapter (no weights): $cand" >> "$PLOG"
+      done <<< "$AD_CANDS"
+      if [ -n "$LAST_AD" ]; then
+        EXTRA_ARGS+=(--resume-from "$LAST_AD")
+        echo "PHASE_RESUME $TAG from=$LAST_AD" >> "$PLOG"
+      else
+        echo "PHASE_RESUME $TAG none (no complete adapter_step* under $PDIR)" >> "$PLOG"
+      fi
+    fi
+    HEARTBEAT=off OVERLAP="$OV" FLUX_REPLICAS="$REP" "$PY" code/rl/run_debug.py \
+      "${PHASE_ARGS[@]}" "${EXTRA_ARGS[@]}" \
+      > "$PDIR/run.log" 2>&1
+    RC=$?
+  fi
   [ "$RC" -ne 0 ] && RC_ALL=$RC
   {
     echo "PHASE_END $TAG rc=$RC"
-    grep -hE "policy_load_seconds|flux_load_seconds|flux replica [0-9]+|\[rl.sched\] flux replicas|\[rl.sched\] sm |\[rl.sched\] policy_gen|\[rl.sched\] gpu[0-9]|\[rl.sm\] step=|step=[0-9]+ mean_reward|\[bench|BENCH_DONE" "$PDIR/run.log" \
+    # F3: a breaker stop is a failure with a name, never a silent rc=0.
+    for mk in DEGENERATE_STOP INFRA_STOP NO_VLLM_STOP; do
+      [ -f "$PDIR/$mk" ] && echo "$mk $(head -c 400 "$PDIR/$mk")"
+    done
+    grep -hE "policy_load_seconds|flux_load_seconds|flux replica [0-9]+|\[rl.sched\] flux replicas|\[rl.sched\] sm |\[rl.sched\] policy_gen|\[rl.sched\] gpu[0-9]|\[rl.sm\] step=|step=[0-9]+ mean_reward|\[bench|BENCH_DONE|\[rl.backend\]|\[rl.resume\]|\[rl.kl\]" "$PDIR"/run*.log \
       | sed "s|^|[$TAG] |"
     nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total \
       --format=csv,noheader | sed "s|^|[$TAG] post-gpu |"

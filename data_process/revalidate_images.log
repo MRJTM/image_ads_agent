@@ -1,0 +1,2 @@
+[0] 5307 unique normalized urls (5543 raw url mappings)
+[revalidate] 17324 unique urls checked, dropped=747, stats={'total': 5307, 'strong': 1727, 'product_pages': 1917, 'with_images': 3563, 'with_name': 4809, 'weak': 3580, 'with_price': 1334}

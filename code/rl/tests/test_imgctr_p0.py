@@ -121,6 +121,157 @@ class TestFailRewardFloor(unittest.TestCase):
         self.assertEqual(st["fail_reward_used"], -10.0)
         self.assertEqual(st["rewards"], [-10.0, -10.0])
 
+    def test_plan_rm_step_row_has_no_img_fail_rate(self):
+        # The plan-rm step row must stay field-for-field identical: the new
+        # image-path metric is written by the image branch only.
+        rollout = SimpleNamespace(plan_rm=object(), n_replicas=1)
+        with mock.patch.dict(os.environ, {"PLAN_RM_FAIL_REWARD": "-10.0"},
+                             clear=False):
+            st = self._run_step(rollout)
+        self.assertNotIn("img_fail_rate", st)
+
+
+# ---------------------------------------------------------------------------
+# P0-2b  render/CTR failures must land on the fail floor (not 0.0)
+# ---------------------------------------------------------------------------
+_VALID_PLAN_TEXT = json.dumps(
+    {"plan": "中文计划：用参考图做主图", "imgs": {"img1": {"prompt": "a red car",
+                                                         "ref": []}}},
+    ensure_ascii=False)
+
+
+def _ok_bundle(group_size: int = 2) -> dict:
+    """A bundle whose every completion parses into a valid one-image plan."""
+    return {
+        "inputs": {},
+        "candidates": [],
+        "samples": [
+            {"text": _VALID_PLAN_TEXT, "token_ids": [1, 2],
+             "old_logprobs": [0.0, 0.0]}
+            for _ in range(group_size)
+        ],
+    }
+
+
+class _GenFlux:
+    """FluxClient stand-in: writes a tiny image, or fails on demand."""
+
+    def __init__(self, device: str = "cuda:1", behavior: str = "ok"):
+        self.device = device
+        self._dead = False
+        self.respawns = 0
+        self.behavior = behavior
+
+    def generate(self, prompt, refs, out_path, seed):
+        if self.behavior == "raise":
+            raise RuntimeError("klein crashed")
+        if self.behavior == "not_ok":
+            return {"ok": False, "error": "safety filter"}
+        with open(out_path, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        return {"ok": True}
+
+    def respawn(self) -> bool:
+        self.respawns += 1
+        return True
+
+
+def _ctr_ok(case, paths, device=None):
+    return {"score": 3.5}
+
+
+def _ctr_none(case, paths, device=None):
+    return {"score": None, "error": "ctr model down"}
+
+
+def _ctr_raise(case, paths, device=None):
+    raise RuntimeError("ctr model exploded")
+
+
+class TestImgFailFloor(unittest.TestCase):
+    """The image path used to score a dead plan 0.0, which outranked 31.6% of
+    the real plan distribution (median +2.66, p25 -1.07) and got reinforced."""
+
+    def _run_step(self, behavior: str = "ok", ctr=None, group_size: int = 2,
+                  env: dict | None = None) -> dict:
+        bundle = _ok_bundle(group_size)
+        with tempfile.TemporaryDirectory() as td:
+            engine = rollout_mod.RolloutEngine(
+                flux=None, flux_clients=[_GenFlux(behavior=behavior)],
+                rollout_root=os.path.join(td, "rollout"))
+            trainer = _FakeTrainer(engine)
+            trainer.out_dir = td
+            with mock.patch.dict(os.environ, env or {"IMG_FAIL_REWARD": "-20.0"},
+                                 clear=False), \
+                    mock.patch.object(rollout_mod.score_carousel, "score_ctr",
+                                      ctr or _ctr_ok), \
+                    mock.patch.object(scheduler, "_sample_group",
+                                      return_value=([bundle], 0.0)):
+                return scheduler.run_step(
+                    trainer, [{"carousel_id": "c1"}], step=0,
+                    group_size=group_size, imgs_per_plan=1, overlap=False,
+                    case_batch=1)
+
+    def test_render_failure_takes_img_floor(self):
+        # generate() raises -> no image file -> no valid image -> score None
+        st = self._run_step(behavior="raise")
+        self.assertEqual(st["rewards"], [-20.0, -20.0])
+        self.assertEqual(st["fail_reward_used"], -20.0)
+
+    def test_no_image_generated_takes_img_floor(self):
+        # worker answers ok=false (safety filter) -> no scorable image
+        st = self._run_step(behavior="not_ok")
+        self.assertEqual(st["rewards"], [-20.0, -20.0])
+
+    def test_ctr_none_takes_img_floor(self):
+        st = self._run_step(ctr=_ctr_none)
+        self.assertEqual(st["rewards"], [-20.0, -20.0])
+
+    def test_ctr_exception_takes_img_floor(self):
+        st = self._run_step(ctr=_ctr_raise)
+        self.assertEqual(st["rewards"], [-20.0, -20.0])
+
+    def test_all_failed_group_reports_img_fail_rate_one(self):
+        st = self._run_step(behavior="raise")
+        self.assertEqual(st["img_fail_rate"], 1.0)
+        # parse_fail_rate stays 0: a render failure still parses, which is
+        # exactly why the old breaker never fired.
+        self.assertEqual(st["parse_fail_rate"], 0.0)
+
+    def test_healthy_step_keeps_real_score_and_zero_fail_rate(self):
+        st = self._run_step(ctr=_ctr_ok)
+        self.assertEqual(st["rewards"], [3.5, 3.5])
+        self.assertEqual(st["img_fail_rate"], 0.0)
+
+    def test_img_fail_reward_zero_reproduces_old_behaviour(self):
+        # Escape hatch for the old behaviour: an explicit 0 floor must give
+        # exactly the pre-fix 0.0, and must not touch anything else.
+        st = self._run_step(ctr=_ctr_none, env={"IMG_FAIL_REWARD": "0.0"})
+        self.assertEqual(st["fail_reward_used"], 0.0)
+        self.assertEqual(st["rewards"], [0.0, 0.0])
+
+
+class TestImgDegenerateBreaker(unittest.TestCase):
+    """The image path must be visible to the circuit breaker."""
+
+    def test_img_fail_rate_half_trips_breaker(self):
+        m = {"parse_fail_rate": 0.0, "adv_spread": 0.3, "img_fail_rate": 0.5}
+        self.assertTrue(run_debug.is_degenerate_step(m, -20.0))
+
+    def test_img_collapsed_advantage_trips_breaker(self):
+        m = {"parse_fail_rate": 0.0, "adv_spread": 0.0, "img_fail_rate": 0.1}
+        self.assertTrue(run_debug.is_degenerate_step(m, -20.0))
+
+    def test_img_healthy_step_does_not_trip(self):
+        m = {"parse_fail_rate": 0.0, "adv_spread": 0.3, "img_fail_rate": 0.1}
+        self.assertFalse(run_debug.is_degenerate_step(m, -20.0))
+
+    def test_plan_rm_row_without_img_field_is_unchanged(self):
+        dead = {"parse_fail_rate": 1.0, "adv_spread": 0.0, "unscored_rate": 1.0}
+        live = {"parse_fail_rate": 0.0, "adv_spread": 0.9, "unscored_rate": 0.1}
+        self.assertTrue(run_debug.is_degenerate_step(dead, -10.0))
+        self.assertFalse(run_debug.is_degenerate_step(live, -10.0))
+
 
 # ---------------------------------------------------------------------------
 # P0-5  never train on the held-out validation split
@@ -202,10 +353,14 @@ class TestSaveCadence(unittest.TestCase):
                 return "metrics"
 
         cases = [{"carousel_id": f"c{i}"} for i in range(30)]
+        # The fake policy never learns (lora_norm constant, flat reward):
+        # the F5 no-learning breaker would rightly stop it at step 14, so it
+        # is disabled here -- this test is only about the save cadence.
         with tempfile.TemporaryDirectory() as td, mock.patch.object(
                 run_debug.grpo_mod, "GRPOTrainer", _FakeTrainerCls), \
                 mock.patch.object(run_debug.sched_mod, "run_step",
-                                  side_effect=fake_run_step):
+                                  side_effect=fake_run_step), \
+                mock.patch.dict(os.environ, {"RL_UTIL_PATIENCE": "0"}):
             hist = run_debug.run_multinode(policy, None, cases,
                                            out_dir=td, rank_dir=td, args=args)
         self.assertEqual(len(hist), 25)

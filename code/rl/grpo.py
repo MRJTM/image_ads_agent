@@ -13,6 +13,7 @@ Only LoRA parameters receive gradients.  There is no KL term by default
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import sys
@@ -154,6 +155,7 @@ class GRPOTrainer:
         loss_val = 0.0
         ratio_means: List[float] = []
         skipped = 0
+        nonfinite = 0
         logprob_seconds = 0.0
 
         batched = (bool(getattr(self.policy, "logprob_batch", False))
@@ -196,8 +198,17 @@ class GRPOTrainer:
                     if loss_i is None:
                         skipped += 1
                         continue
+                    lv = float(loss_i.detach().item())
+                    if not math.isfinite(lv):
+                        # F4: one NaN completion must not poison the whole
+                        # case's backward; the step-level guard
+                        # (scheduler.apply_update) is the backstop for NaN
+                        # that only shows up in the gradients.
+                        skipped += 1
+                        nonfinite += 1
+                        continue
                     terms.append(loss_i)
-                    loss_val += float(loss_i.detach().item())
+                    loss_val += lv
                     ratio_means.append(rm)
             finally:
                 self._current_ref_lp = None
@@ -228,8 +239,14 @@ class GRPOTrainer:
                     if loss_i is None:
                         skipped += 1
                         continue
+                    lv = float(loss_i.detach().item())
+                    if not math.isfinite(lv):
+                        skipped += 1
+                        nonfinite += 1
+                        del new_lp, loss_i
+                        continue
                     loss_i.backward()
-                    loss_val += float(loss_i.detach().item())
+                    loss_val += lv
                     ratio_means.append(rm)
                     del new_lp, loss_i
             finally:
@@ -246,6 +263,7 @@ class GRPOTrainer:
             "ratio_mean": (sum(ratio_means) / len(ratio_means)) if ratio_means else 0.0,
             "tokens": total_tokens,
             "skipped": skipped,
+            "nonfinite_terms": nonfinite,
             "logprob_seconds": round(logprob_seconds, 3),
         }
 

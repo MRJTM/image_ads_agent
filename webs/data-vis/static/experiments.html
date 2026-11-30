@@ -310,12 +310,15 @@ function purposeOf(run) {
 }
 
 /* ---------------- 布局状态（置顶 / 收起 / 拖拽 / 分组） ---------------- */
-const UI = { pinned: [], collapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {}, favOpen: false };
+const UI = { pinned: [], collapsed: [], autoCollapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {}, favOpen: false };
 
 function loadUI() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_KEY) || '{}');
-    Object.assign(UI, { pinned: [], collapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {} }, raw);
+    // 旧版本没有 autoCollapsed 字段：之前的 collapsed 基本都是“启动阶段无步数”被自动收起的，
+    // 一次性清空，避免已跑起来的实验永远藏在收藏夹里。
+    if (!Array.isArray(raw.autoCollapsed)) raw.collapsed = [];
+    Object.assign(UI, { pinned: [], collapsed: [], autoCollapsed: [], order: [], groupOverride: {}, familyOverride: {}, groupOpen: {} }, raw);
   } catch (e) { /* 忽略坏数据 */ }
 }
 function saveUI() { try { localStorage.setItem(LS_KEY, JSON.stringify(UI)); } catch (e) {} }
@@ -567,8 +570,15 @@ async function loadRuns() {
   if (!S.runs.length) { el('settings').innerHTML = '<div class="empty">还没有实验</div>'; return; }
   // 自动将过短或失败的尝试收起进收藏夹，只保留长跑/成功/运行中的实验在前台
   for (const r of S.runs) {
+    // 之前因为“还没出步数”被自动收起的 run，一旦开始跑就自动放出来（手动收起的仍保持收起）
+    if (r.status === 'running' && (r.points || 0) >= 5 && UI.autoCollapsed.includes(r.name)) {
+      UI.collapsed = UI.collapsed.filter(n => n !== r.name);
+      UI.autoCollapsed = UI.autoCollapsed.filter(n => n !== r.name);
+      saveUI();
+    }
     if (!UI.pinned.includes(r.name) && !UI.collapsed.includes(r.name) && isShortOrFailed(r)) {
       UI.collapsed.push(r.name);
+      if (!UI.autoCollapsed.includes(r.name)) UI.autoCollapsed.push(r.name);
     }
   }
   const activeRuns = S.runs.filter(r => !UI.collapsed.includes(r.name));

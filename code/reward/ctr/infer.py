@@ -19,8 +19,18 @@ import sys
 import numpy as np
 import torch
 
-from dataset import CAT_FIELDS, FEED_QUERY_TOKEN, MAX_IMAGES, NUM_DIM, STRUCT_DIM, load_rows
-from model import CTRRewardModel
+# `dataset` / `model` 是 code/reward/ctr 下的本地模块，必须解析到本目录。
+# 训练进程会把 code/rl 放到 sys.path 前面，而 code/rl/dataset.py 同名，
+# 一旦被它抢到就会 ImportError: cannot import name 'CAT_FIELDS'（整步 reward 归零）。
+_CTR_DIR = os.path.dirname(os.path.abspath(__file__))
+if _CTR_DIR not in sys.path:
+    sys.path.insert(0, _CTR_DIR)
+_cached_ds = sys.modules.get("dataset")
+if _cached_ds is not None and os.path.dirname(getattr(_cached_ds, "__file__", "") or "") != _CTR_DIR:
+    del sys.modules["dataset"]
+
+from dataset import CAT_FIELDS, FEED_QUERY_TOKEN, MAX_IMAGES, NUM_DIM, STRUCT_DIM, load_rows  # noqa: E402
+from model import CTRRewardModel  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 DEFAULT_PAIRS = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")

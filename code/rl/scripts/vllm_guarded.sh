@@ -45,7 +45,28 @@ GPU_UTIL=${GPU_UTIL:-0.55}
 # footprint at launch instead of an absolute number.
 ALLOW_SHARED=${ALLOW_SHARED:-0}
 MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-8192}
-MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-16}
+# C9: 16 == G, so CASE_BATCH=2 cases queued behind each other inside the
+# engine ("Running: 16 reqs" forever).  40 >= CASE_BATCH*G + slack.
+MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-40}
+# F2 (local data parallel): the caller may run with CUDA_VISIBLE_DEVICES=2,3
+# and hand us the *local* index 1.  Map it to the physical card before it is
+# used for nvidia-smi and for the engine's own CUDA_VISIBLE_DEVICES, otherwise
+# every local rank would start its engine on physical GPU1.
+PHYS_GPU="$GPU"
+if [ -n "${CUDA_VISIBLE_DEVICES:-}" ]; then
+  IFS=, read -r -a _CVD <<< "$CUDA_VISIBLE_DEVICES"
+  if [[ "$GPU" =~ ^[0-9]+$ ]] && [ "$GPU" -lt "${#_CVD[@]}" ]; then
+    PHYS_GPU="${_CVD[$GPU]}"
+  fi
+fi
+# F2: VLLM_GLOBAL_SWEEP=0 (set by the 4-rank launcher) restricts every kill to
+# this guard's own process group.  The legacy `pkill -f VLLM::EngineCore`
+# would take down the engines of the other local ranks.
+GLOBAL_SWEEP=${VLLM_GLOBAL_SWEEP:-1}
+# vLLM reads VLLM_PORT as the base of its *internal* ports; the API port is
+# passed explicitly, so drop it to keep 4 engines on one pod from probing
+# each other's port ranges.
+unset VLLM_PORT
 # CRITICAL: the parent entry exports a PYTHONPATH that includes the repo .venv
 # (its torch/vllm are built for a different torch ABI).  Leaving it set makes
 # `import vllm` load .venv/vllm/_C.abi3.so -> "undefined symbol: _ZN3c10..."
@@ -60,20 +81,25 @@ VLLM_PGID=""
 cleanup() {
   [ -n "${VLLM_PGID:-}" ] || return 0
   kill -9 -"$VLLM_PGID" 2>/dev/null || true
-  pkill -9 -f "VLLM::EngineCore" 2>/dev/null || true
+  [ "$GLOBAL_SWEEP" = "1" ] && pkill -9 -f "VLLM::EngineCore" 2>/dev/null
+  return 0
 }
 trap cleanup EXIT TERM INT HUP
 
 log() { echo "[$(date '+%H:%M:%S')] $*" | tee -a "$LOG"; }
 
 # ---------- 预检 ----------
-log "preflight: gpu=$GPU model=$MODEL port=$PORT maxsec=${MAXSEC}s rss_cap=${MAX_RSS_GB}G gpu_cap=${MAX_GPU_GB}G"
+log "preflight: gpu=$GPU phys_gpu=$PHYS_GPU model=$MODEL port=$PORT maxsec=${MAXSEC}s rss_cap=${MAX_RSS_GB}G gpu_cap=${MAX_GPU_GB}G"
 
 mem_total=$(free -g | awk 'NR==2{print $2}')
 mem_used=$(free -g | awk 'NR==2{print $3}')
 mem_free=$(free -g | awk 'NR==2{print $4}')
-log "host mem total=${mem_total}G used=${mem_used}G free=${mem_free}G"
-if [ "${mem_free:-0}" -lt 200 ]; then log "ABORT: host free mem < 200G"; exit 2; fi
+# "available" (col 7) counts reclaimable page cache; "free" does not, and 4
+# ranks reading the same staged weights fill the page cache, not the heap.
+mem_avail=$(free -g | awk 'NR==2{print ($7 != "" ? $7 : $4)}')
+MIN_AVAIL_GB=${VLLM_MIN_AVAIL_GB:-200}
+log "host mem total=${mem_total}G used=${mem_used}G free=${mem_free}G available=${mem_avail}G"
+if [ "${mem_avail:-0}" -lt "$MIN_AVAIL_GB" ]; then log "ABORT: host available mem < ${MIN_AVAIL_GB}G"; exit 2; fi
 
 tmp_used=$(df -BG "${TMPDIR:-/tmp}" | awk 'NR==2{print $3}')
 tmp_avail=$(df -BG "${TMPDIR:-/tmp}" | awk 'NR==2{gsub(/G/,"",$4); print $4}')
@@ -82,8 +108,8 @@ log "tmp avail=${tmp_avail}G used=${tmp_used} (${TMPDIR:-/tmp})"
 # not a reason to abort; 20G covers vLLM's runtime scratch.
 if [ "${tmp_avail:-0}" -lt 20 ]; then log "ABORT: tmp avail < 20G"; exit 2; fi
 
-gpu_mem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$GPU" | tr -d ' ')
-gpu_util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits -i "$GPU" | tr -d ' ')
+gpu_mem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$PHYS_GPU" | tr -d ' ')
+gpu_util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits -i "$PHYS_GPU" | tr -d ' ')
 GPU_BASE_MB=${gpu_mem:-0}
 log "gpu${GPU} before: mem=${gpu_mem}MiB util=${gpu_util}% shared=${ALLOW_SHARED}"
 if [ "${gpu_mem:-0}" -gt 4000 ] && [ "$ALLOW_SHARED" != "1" ]; then
@@ -91,7 +117,7 @@ if [ "${gpu_mem:-0}" -gt 4000 ] && [ "$ALLOW_SHARED" != "1" ]; then
 fi
 
 # ---------- 启动 ----------
-export CUDA_VISIBLE_DEVICES="$GPU"
+export CUDA_VISIBLE_DEVICES="$PHYS_GPU"
 export VLLM_USE_V1=1
 cd "$(dirname "$0")/../.." 2>/dev/null || true
 
@@ -101,12 +127,17 @@ cd "$(dirname "$0")/../.." 2>/dev/null || true
 PY=${VLLM_PY:-/mnt/bn/genai-global-apply-ml/zhijie/envs/venv_vllm2/bin/python}
 [ -x "$PY" ] || { log "ABORT: missing $PY"; exit 4; }
 
-# CUDA-graph capture is off by default (--enforce-eager) because capture needs a
-# big contiguous allocation and this card is normally shared with the policy.
-# On a dedicated card, VLLM_ENFORCE_EAGER=0 enables CUDA graphs for faster decode.
-EAGER_FLAG="--enforce-eager"
-[ "${VLLM_ENFORCE_EAGER:-1}" = "0" ] && EAGER_FLAG=""
-log "launching vllm with $PY (eager=${VLLM_ENFORCE_EAGER:-1})"
+# F6: the default MUST match vllm_backend.py (eager off = CUDA graphs on).  The
+# shell used to default to eager=1 while python defaulted to 0, so an unset
+# variable silently ran ~4x slower decode.  VllmGuard always exports an
+# explicit 0/1 now; this default only matters for manual launches.
+case "$(echo "${VLLM_ENFORCE_EAGER:-0}" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
+  ""|0|false|no|off) EAGER=0 ;;
+  *) EAGER=1 ;;
+esac
+EAGER_FLAG=""
+[ "$EAGER" = "1" ] && EAGER_FLAG="--enforce-eager"
+log "launching vllm with $PY (eager=$EAGER enforce_eager=$EAGER max_num_seqs=$MAX_NUM_SEQS gpu_util=$GPU_UTIL)"
 setsid "$PY" -m vllm.entrypoints.openai.api_server \
   --model "$MODEL" --served-model-name qwen3vl8b \
   --port "$PORT" --host 127.0.0.1 \
@@ -124,7 +155,7 @@ while kill -0 "$VLLM_PGID" 2>/dev/null; do
   now=$(date +%s); elapsed=$((now - start))
   rss_gb=$(ps -o rss= -g "$VLLM_PGID" 2>/dev/null | awk '{s+=$1} END {printf "%d", s/1048576}')
   rss_gb=${rss_gb:-0}
-  gmem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$GPU" | tr -d ' ')
+  gmem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$PHYS_GPU" | tr -d ' ')
   if [ "$rss_gb" -gt "$MAX_RSS_GB" ]; then
     log "KILL: rss ${rss_gb}G > ${MAX_RSS_GB}G"; kill -9 -"$VLLM_PGID" 2>/dev/null; break
   fi
@@ -144,8 +175,8 @@ done
 wait "$VLLM_PGID" 2>/dev/null
 CHILD_RC=$?
 kill -9 -"$VLLM_PGID" 2>/dev/null
-pkill -9 -f "VLLM::EngineCore" 2>/dev/null
+[ "$GLOBAL_SWEEP" = "1" ] && pkill -9 -f "VLLM::EngineCore" 2>/dev/null
 sleep 2
 
-log "vllm exited/terminated (child_rc=$CHILD_RC); final gpu_mem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$GPU" | tr -d ' ')MiB"
+log "vllm exited/terminated (child_rc=$CHILD_RC); final gpu_mem=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i "$PHYS_GPU" | tr -d ' ')MiB"
 log "log tail:"; tail -25 "$LOG"

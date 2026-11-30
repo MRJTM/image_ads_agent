@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -177,7 +178,7 @@ class FluxClient:
 
     def generate(self, prompt: str, refs: Sequence[str], out_path: str,
                  seed: int) -> Dict[str, Any]:
-        if self._dead or self.proc.poll() is not None:
+        if self._dead or self.proc is None or self.proc.poll() is not None:
             raise RuntimeError("flux worker is not running")
         self._id += 1
         req = {"id": self._id, "prompt": prompt, "refs": list(refs),
@@ -211,6 +212,21 @@ class FluxClient:
                 proc.kill()
             except Exception:  # noqa: BLE001
                 pass
+        # Reap the child and drop its pipes.  respawn() starts a fresh worker
+        # on the SAME GPU right after this, and a zombie/hung worker still
+        # holding its weight shards makes the new one OOM -> "respawn failed"
+        # -> replica marked dead for the rest of the run.
+        try:
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001 - already reaped / still dying
+            pass
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                if stream is not None:
+                    stream.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.proc = None
 
 
 class RolloutEngine:
@@ -272,7 +288,12 @@ class RolloutEngine:
                     cands = [i for i in cands
                              if self.flux_clients[i].device == device]
                 if cands:
-                    idx = cands[0]
+                    # Round2 P0-2: spread leases over the pool instead of
+                    # always handing work to replica 0 (val now issues plans
+                    # from several threads at once); least-busy first, index
+                    # breaks ties so an idle pool still walks 0,1,2...
+                    idx = min(cands, key=lambda i: (float(
+                        self._stats[i].get("busy_seconds") or 0.0), i))
                     self._busy.add(idx)
                     break
                 self._cv.wait()
@@ -470,8 +491,13 @@ class RolloutEngine:
                 if score is None:
                     rec["errors"].append(f"ctr: {r.get('error')}")
                 rec["per_image_scores"] = [score] if score is not None else []
-            rec["score"] = None if score is None else round(float(score), 4)
-            rec["reward"] = float(score) if score is not None else 0.0
+            # P1-9: a NaN/Inf CTR score must not survive into ``reward`` (one
+            # NaN turns group_advantages -> NaN and grpo.py still calls
+            # optimizer.step()).  Treat it exactly like "no score": score=None
+            # makes the image path fall to its IMG_FAIL_REWARD (-20) floor.
+            ok_score = score is not None and math.isfinite(float(score))
+            rec["score"] = round(float(score), 4) if ok_score else None
+            rec["reward"] = float(score) if ok_score else 0.0
         except Exception as e:  # noqa: BLE001
             rec["errors"].append(f"ctr exception: {type(e).__name__}: {e}"[:400])
             rec["reward"] = 0.0

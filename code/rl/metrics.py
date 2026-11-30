@@ -7,7 +7,9 @@ already produces.  GRPO math, reward computation and sampling are untouched.
 
 Artifacts written under a run directory (``outputs/rl/<run>``):
 
-  step_metrics.jsonl   one enriched row per step (rewritten in place)
+  step_metrics.jsonl   one enriched row per step (C1: appended once by the
+                       training loop when it defers the write; otherwise the
+                       last line is replaced atomically via tmp+os.replace)
   cases.jsonl          one row per case x plan
   viz/viz_manifest.json cumulative groups for the visualization page
 
@@ -33,6 +35,14 @@ for _p in (REPO_ROOT, os.path.join(REPO_ROOT, "code", "agent"),
         sys.path.insert(0, _p)
 
 DUP_THRESHOLD = 0.85  # normalized-token Jaccard at/above this counts as a duplicate
+
+
+def _atomic_write(path: str, text: str) -> None:
+    """C1: never leave a half-written metrics file behind (tmp + os.replace)."""
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def _r(x: Any, nd: int = 4) -> Optional[float]:
@@ -488,7 +498,8 @@ class MetricsCollector:
 
         self._write_cases(step, by_case)
         self._merge_viz(step, by_case)
-        self._rewrite_metrics_line(m)
+        if not m.get("_defer_write"):
+            self._rewrite_metrics_line(m)
         if step not in self._steps:
             self._steps.append(step)
         self._last_step = step
@@ -579,8 +590,7 @@ class MetricsCollector:
                 lines.append(line)
         else:
             lines.append(line)
-        with open(self.metrics_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        _atomic_write(self.metrics_path, "\n".join(lines) + "\n")
 
     def finalize(self) -> None:
         """Backfill fields the caller adds after ``run_step`` returns."""
@@ -631,6 +641,6 @@ class MetricsCollector:
                 r["lora_delta"] = _r(d, 9)
             for k in required:
                 r.setdefault(k, None)
-        with open(self.metrics_path, "w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        _atomic_write(self.metrics_path,
+                      "".join(json.dumps(r, ensure_ascii=False) + "\n"
+                              for r in rows))

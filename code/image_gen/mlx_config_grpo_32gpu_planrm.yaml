@@ -113,7 +113,7 @@ jobRunParams:
     CHUNKS: "4"
     # plan_rm 不需要 klein 权重：把 staging 目标指到源目录即可跳过 41G 拷贝
     # （entry 检测 dst == src 时直接 STAGE_SKIP）。
-    KLEIN_STAGE: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/models/Flux/flux-3-image-klein
+    KLEIN_STAGE: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/black-forest-labs/flux-3-image-klein
     KLEIN_STAGE_TIMEOUT: "1800"
     HEARTBEAT: "on"
 

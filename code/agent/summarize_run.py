@@ -13,7 +13,7 @@ import statistics
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNS_ROOT = REPO_ROOT / "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline"
+RUNS_ROOT = REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline"
 
 
 def pct(x: float | None) -> str:

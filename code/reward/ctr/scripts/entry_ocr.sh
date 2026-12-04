@@ -1,9 +1,9 @@
 #!/bin/bash
 # E9：按图片顺序抽取 OCR（每图文本 + 统计 + CLIP 文本向量），然后训练带 OCR 分支的 CTR RM。
 # 产物落到数据目录：
-#   data/carousel_reward/20261001_20261030_feed/ocr_lines.jsonl
-#   data/carousel_reward/20261001_20261030_feed/ocr_image_stats.npz
-#   data/carousel_reward/20261001_20261030_feed/ocr_emb_l14.npz
+#   tmp/benchmark/carousel_reward/20261001_20261030_feed/ocr_lines.jsonl
+#   tmp/benchmark/carousel_reward/20261001_20261030_feed/ocr_image_stats.npz
+#   tmp/benchmark/carousel_reward/20261001_20261030_feed/ocr_emb_l14.npz
 set -x
 export PYTHONUNBUFFERED=1
 
@@ -71,8 +71,8 @@ if ! grep -q '^DIAG_OK$' "$PLOG" 2>/dev/null; then
   echo "diag FAILED" >> "$PLOG"; exit 0
 fi
 
-BIG=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
-OUT=$M/data/carousel_reward/20261001_20261030_feed
+BIG=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+OUT=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed
 OCR_OUT=$OUT/ocr
 JSONL=$OCR_OUT/ocr_lines.jsonl
 
@@ -100,7 +100,7 @@ fi
 
 "$PY" - <<'PYSUM' >> "$PLOG" 2>&1
 import numpy as np, os
-out = "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/data/carousel_reward/20261001_20261030_feed"
+out = "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/carousel_reward/20261001_20261030_feed"
 e = np.load(os.path.join(out, "ocr", "ocr_emb_l14.npz"))
 s = np.load(os.path.join(out, "ocr", "ocr_image_stats.npz"))
 n_img = sum(e[k].shape[0] for k in e.files)

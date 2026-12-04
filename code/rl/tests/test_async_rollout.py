@@ -168,10 +168,17 @@ class _Harness:
         if buf is not None:
             # Preset the step buffer (lets a test own the executors).
             trainer._async_rollout = buf
+        # B1 Fix #2/#3/#4: this suite is about the async double buffer, not
+        # the new image-path floor/gates.  Its fixtures are stub plans (no
+        # ``imgs``) rendered by a fake ``_render_task``, so keep the image
+        # gate, relevance gate and group-dynamic floor off here; they have
+        # their own tests in test_imgctr_p0.
+        base_env = {"IMG_GATE": "0", "IMG_REL_GATE": "0", "IMG_DYN_FLOOR": "0"}
+        base_env.update(env or {})
         with mock.patch.object(scheduler, "_sample_group", self._sample_group), \
                 mock.patch.object(scheduler, "_render_task", self._render_task), \
                 mock.patch.object(grpo, "parse_plan", _fake_parse), \
-                mock.patch.dict(os.environ, env or {}, clear=False):
+                mock.patch.dict(os.environ, base_env, clear=False):
             stats = scheduler.run_step(
                 trainer, cases, step=step, group_size=self.plans_per_bundle,
                 imgs_per_plan=1, overlap=overlap, case_batch=case_batch,

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -41,6 +42,49 @@ def stable_seed(case_id: Any, plan_idx: int, img_key: str) -> int:
 def _img_no(key: str) -> int:
     digits = "".join(ch for ch in str(key) if ch.isdigit())
     return int(digits) if digits else 9999
+
+
+def _remove_quiet(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:  # noqa: BLE001 - a leftover we cannot delete is
+        # handled downstream: ``ok`` also requires this render to report ok.
+        print(f"[rl.rollout] could not remove stale {path}: {e!r}", flush=True)
+
+
+def require_all_images() -> bool:
+    """IMG_REQUIRE_ALL (default 1): only complete renders earn a CTR reward."""
+    return (str(os.environ.get("IMG_REQUIRE_ALL", "1")).strip().lower()
+            not in ("0", "false", "no", "off"))
+
+
+def rendered_images(rec: Dict[str, Any]) -> List[str]:
+    """Images THIS render produced successfully, in plan order.
+
+    A rec built by ``render_plan`` carries ``image_records`` with an ``ok``
+    flag per image; only those count (a file merely existing at the path is
+    not proof it came from this render).  Hand-built/legacy recs without
+    ``image_records`` fall back to the old ``os.path.isfile`` filter.
+    """
+    imgs = rec.get("images") or []
+    recs = rec.get("image_records")
+    if recs is None or "render_expected" not in rec:
+        return [p for p in imgs if os.path.isfile(p)]
+    ok = {r.get("path") for r in recs if r.get("ok")}
+    return [p for p in imgs if p in ok and os.path.isfile(p)]
+
+
+def render_status(rec: Dict[str, Any]) -> str:
+    """``complete`` | ``partial`` | ``none`` for one render rec."""
+    n_ok = len(rendered_images(rec))
+    if n_ok == 0:
+        return "none"
+    expected = rec.get("render_expected")
+    if expected is None:  # legacy rec: no contract recorded
+        return "complete"
+    return "complete" if n_ok >= int(expected) > 0 else "partial"
 
 
 class FluxClient:
@@ -133,7 +177,7 @@ class FluxClient:
             if os.path.isfile(failed) or waited >= timeout:
                 # Never point the worker at a half-copied tree.
                 env["KLEIN_DIR"] = os.path.join(
-                    REPO_ROOT, "models", "Flux", "flux-3-image-klein")
+                    REPO_ROOT, "tmp", "models", "Flux", "flux-3-image-klein")
                 env.pop("KLEIN_STAGE_DIR", None)
                 why = "failed" if os.path.isfile(failed) else f"timeout after {waited:.0f}s"
                 print(f"[rl.rollout] klein staging {why}; "
@@ -331,8 +375,15 @@ class RolloutEngine:
         all of its images are done, so two requests never share one stdin.
         """
         cid = str(case.get("carousel_id"))
+        # 20261201 reward-口径 fix: every render gets its OWN directory.  The
+        # old ``step_XXX/<cid>/pYY`` path was reused by a re-run of the same
+        # step/case/plan (resume, async prefetch discarded and re-sampled,
+        # val pass), so a failed generation could leave a stale PNG from an
+        # earlier render at the exact path the CTR scorer then read.  The
+        # ``step_XXX`` prefix is kept so run_debug's step-2 pruning and the
+        # val ``step_9xxxxx`` cleanup still remove these trees.
         out_dir = os.path.join(self.rollout_root, f"step_{step:03d}", cid,
-                               f"p{plan_idx:02d}")
+                               f"p{plan_idx:02d}_{uuid.uuid4().hex[:10]}")
         os.makedirs(out_dir, exist_ok=True)
         cand_paths = self._candidate_paths(case)
         rec: Dict[str, Any] = {
@@ -340,9 +391,15 @@ class RolloutEngine:
             "plan_text": (plan.get("plan") or "")[:1000],
             "images": [], "image_records": [], "rewards": [], "errors": [],
             "reward": 0.0, "score": None, "flux_seconds": 0.0,
-            "ctr_seconds": 0.0,
+            "ctr_seconds": 0.0, "render_dir": out_dir,
         }
         items = self._plan_items(plan, imgs_per_plan)
+        # Completeness contract: the plan's first ``imgs_per_plan`` image
+        # keys (a plan may legally ask for fewer, see planner "1 to MAX_IMGS")
+        # must ALL be generated successfully by THIS render; finish_plan
+        # refuses to CTR-score anything less (see _render_complete).
+        rec["render_expected"] = self._expected_images(plan, imgs_per_plan)
+        rec["render_ok_n"] = 0
         if not items:
             rec["errors"].append("plan has no images")
             return rec
@@ -362,6 +419,9 @@ class RolloutEngine:
                 prompt = str(spec.get("prompt") or "").strip()
                 refs = [cand_paths[r] for r in (spec.get("ref") or []) if r in cand_paths]
                 out_path = os.path.join(out_dir, f"{key}.png")
+                # Never let a leftover file at the target path pass as this
+                # render's output (belt-and-braces on top of the unique dir).
+                _remove_quiet(out_path)
                 rec["images"].append(out_path)
                 if not prompt:
                     rec["errors"].append(f"{key}: empty prompt")
@@ -373,8 +433,14 @@ class RolloutEngine:
                 try:
                     res = client.generate(
                         prompt, refs, out_path, stable_seed(cid, plan_idx, key))
-                    img_rec["ok"] = bool(res.get("ok"))
-                    if not res.get("ok"):
+                    # ok means "the worker said ok AND the file it wrote is
+                    # really there": a worker that reports success without
+                    # writing must not count as a rendered image.
+                    img_rec["ok"] = bool(res.get("ok")) and os.path.isfile(out_path)
+                    if res.get("ok") and not img_rec["ok"]:
+                        img_rec["error"] = "worker reported ok but wrote no file"
+                        rec["errors"].append(f"{key}: {img_rec['error']}")
+                    elif not res.get("ok"):
                         img_rec["error"] = str(res.get("error"))[:300]
                         rec["errors"].append(f"{key}: {str(res.get('error'))[:300]}")
                 except Exception as e:  # noqa: BLE001
@@ -386,6 +452,8 @@ class RolloutEngine:
                 rec["image_records"].append(img_rec)
                 self._record_image(ridx, img_rec)
                 self._note_replica(ridx, img_rec["ok"])
+            rec["render_ok_n"] = sum(1 for r in rec["image_records"]
+                                     if r.get("ok"))
             rec["flux_seconds"] = round(time.time() - t_flux, 2)
             self._record_plan(ridx, rec["flux_seconds"])
         return rec
@@ -466,9 +534,21 @@ class RolloutEngine:
                                "busy_seconds": 0.0, "image_seconds": 0.0})
             return rows
 
+    @staticmethod
+    def _expected_images(plan: Dict[str, Any], imgs_per_plan: int) -> int:
+        imgs = plan.get("imgs") if isinstance(plan, dict) else None
+        if not isinstance(imgs, dict):
+            return 0
+        n = len(imgs)
+        if imgs_per_plan and imgs_per_plan > 0:
+            n = min(n, int(imgs_per_plan))
+        return n
+
     def score_plan(self, case: Dict[str, Any], rec: Dict[str, Any]) -> Dict[str, Any]:
         """Stage 2 (GPU0/CTR): score rendered images into a reward."""
-        valid = [p for p in rec["images"] if os.path.isfile(p)]
+        valid = rendered_images(rec)
+        # The relevance gate must judge exactly the images CTR scored.
+        rec["scored_images"] = list(valid)
         if not valid:
             rec["errors"].append("no valid image generated")
             return rec
@@ -505,9 +585,26 @@ class RolloutEngine:
         return rec
 
     def finish_plan(self, case: Dict[str, Any], rec: Dict[str, Any]) -> Dict[str, Any]:
-        """Score a rendered plan; shared by serial and pipelined paths."""
-        if rec["images"] and any(os.path.isfile(p) for p in rec["images"]):
+        """Score a rendered plan; shared by serial and pipelined paths.
+
+        Only a COMPLETE render (every expected image generated ok by this
+        render, see ``render_status``) is CTR-scored.  A partial render keeps
+        ``score=None`` and is tagged ``render_partial=True`` so the shared
+        reward assembly (scheduler.assign_img_group_rewards) floors it and
+        ``img_fail_rate`` counts it.  ``IMG_REQUIRE_ALL=0`` restores the old
+        "score whatever rendered" behaviour (still never a stale file).
+        """
+        status = render_status(rec)
+        rec["render_status"] = status
+        if status == "complete" or (status == "partial"
+                                    and not require_all_images()):
             rec = self.score_plan(case, rec)
+        elif status == "partial":
+            rec["render_partial"] = True
+            rec["score"] = None
+            rec["errors"].append(
+                f"partial render: {rec.get('render_ok_n', 0)}/"
+                f"{rec.get('render_expected', '?')} images ok")
         elif not rec["errors"]:
             rec["errors"].append("no valid image generated")
         return rec

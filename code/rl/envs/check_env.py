@@ -26,8 +26,8 @@ DEFAULT_HF_HUB = Path("/mnt/bn/genai-global-apply-ml/zhijie/hf_cache/hub")
 DEFAULT_MODEL_GLOB = "models--Qwen--Qwen3-VL-8B-Instruct/snapshots/*"
 # 本地测试图片（真实文件，读入后缩放到小尺寸，避免 2k 图爆内存）
 DEFAULT_IMAGES = [
-    "/mnt/bn/genai-global-apply-ml/zhijie/data/carousel/restore_input/photo_91e053dc.jpg",
-    "/mnt/bn/genai-global-apply-ml/zhijie/data/carousel/restore_input/out/v1_qwen_edit_2k.png",
+    "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/restore_input/photo_91e053dc.jpg",
+    "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/restore_input/out/v1_qwen_edit_2k.png",
 ]
 
 

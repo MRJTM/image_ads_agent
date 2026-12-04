@@ -25,7 +25,7 @@ from rubric import normalize_types
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUT_DIR = (
     REPO_ROOT
-    / "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval"
+    / "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval"
 )
 
 PAIR_SPECS = [

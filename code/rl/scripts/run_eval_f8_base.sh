@@ -60,7 +60,7 @@ cd "$M" || exit 9
 echo "DIAG_OK" >> "$PLOG"
 echo "QWEN_VL_DIR=$QWEN_VL_DIR KLEIN_DIR=$KLEIN_DIR" >> "$PLOG"
 
-EVAL_ARGS=(--cases-file data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+EVAL_ARGS=(--cases-file tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
            --cases 12 --group-size 4 --imgs-per-plan 2 --seed 20261123
            --gpu-plan "0:policy,1-7:flux" --temperature 1.0 --top-p 0.95
            --policy-batch 4 --grad-ckpt 0 --flux-model flux-3-klein

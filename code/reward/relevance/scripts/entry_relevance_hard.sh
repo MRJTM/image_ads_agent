@@ -9,7 +9,7 @@ export PYTHONUNBUFFERED=1
 
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 C=$M/code/reward/relevance
-BASE=$M/data/carousel_reward/20261001_20261030_feed
+BASE=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed
 FUSION=${FUSION:-attn}
 CLIP_NAME=${CLIP_NAME:-openai/clip-vit-large-patch14}
 BG=${BG:-16}

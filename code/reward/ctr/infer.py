@@ -33,7 +33,7 @@ from dataset import CAT_FIELDS, FEED_QUERY_TOKEN, MAX_IMAGES, NUM_DIM, STRUCT_DI
 from model import CTRRewardModel  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_PAIRS = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")
+DEFAULT_PAIRS = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")
 DEFAULT_CACHE = os.path.join(REPO_ROOT, "tmp/cache/data")
 RUNS_DIR = os.path.join(REPO_ROOT, "outputs")
 

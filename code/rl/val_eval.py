@@ -57,14 +57,51 @@ def should_eval(step: int, val_every: int) -> bool:
     return step == 0 or (step % val_every == 0)
 
 
+def paired_delta_stats(base: Dict[str, float],
+                       cur: Dict[str, float]) -> Dict[str, Any]:
+    """Paired per-case deltas (cur - base) over the cases both runs scored.
+
+    Returns the mean/median delta, the win/tie/loss split, and the exact
+    two-sided sign-test p-value over the non-tied cases.  Pairing on the case
+    id is what makes this a *paired* comparison: the same val case, the same
+    seed, differing only in the model checkpoint.
+    """
+    common = sorted(cid for cid in cur if cid in base)
+    deltas = [float(cur[c]) - float(base[c]) for c in common
+              if cur[c] is not None and base[c] is not None]
+    n = len(deltas)
+    if n == 0:
+        return {"n": 0, "mean": None, "median": None, "pos": None, "p": None,
+                "win": 0, "tie": 0, "loss": 0}
+    srt = sorted(deltas)
+    mid = n // 2
+    median = srt[mid] if n % 2 else 0.5 * (srt[mid - 1] + srt[mid])
+    win = sum(1 for d in deltas if d > 1e-9)
+    loss = sum(1 for d in deltas if d < -1e-9)
+    tie = n - win - loss
+    try:
+        from eval_adapter import binom_two_sided
+        p = binom_two_sided(max(win, loss), win + loss)
+    except Exception:  # noqa: BLE001 - stats must never kill a val pass
+        p = None
+    return {"n": n, "mean": sum(deltas) / n, "median": median,
+            "pos": win, "p": p, "win": win, "tie": tie, "loss": loss}
+
+
 def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
                     step: int, group_size: int = 4,
                     temperature: float = 1.0, top_p: float = 0.95,
                     seed: Optional[int] = None,
                     kl_coef: float = 0.0, ref_kl: bool = False,
-                    imgs_per_plan: int = 2
+                    imgs_per_plan: int = 2,
+                    out_dir: Optional[str] = None,
+                    rows_out: Optional[List[Dict[str, Any]]] = None
                     ) -> Dict[str, Any]:
     """Run no-grad rollout + RM scoring on val_cases; returns summary dict.
+
+    ``rows_out`` (optional list) receives one dict per val sample
+    (case_id, plan_idx, reward, status, raw_score, rel_pass, floor) so tests
+    and audits can compare val rewards with training rewards row by row.
 
     Two reward paths, mirroring training:
 
@@ -77,7 +114,12 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
     import torch
     from grpo import group_advantages, parse_plan
     from scheduler import (ContentGuard, PlanGate, fail_reward_for,
-                           plan_content_stats)
+                           plan_content_stats, img_gate_reason,
+                           _img_gate_enabled, _img_rel_gate_enabled,
+                           evaluate_img_group, IMG_FAIL_STATUSES,
+                           IMG_STATUS_PARTIAL, IMG_STATUS_GATE_FAIL,
+                           IMG_STATUS_OK, IMG_STATUS_PARSE_FAIL,
+                           IMG_STATUS_REL_FAIL, IMG_STATUS_REL_UNJUDGED)
 
     t0 = time.time()
     plan_rm = getattr(rollout, "plan_rm", None)
@@ -101,6 +143,32 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
     gate = PlanGate.from_env()
     gate_on = bool(gate.enabled and plan_rm is not None)
     gate_fail_n = 0
+    # 20261201: the image path gets the SAME pre-render IMG_GATE, relevance
+    # gate and group-dynamic floor as training (scheduler.evaluate_img_group).
+    img_path = bool(plan_rm is None and rollout is not None
+                    and (hasattr(rollout, "render_plan")
+                         or hasattr(rollout, "run_plan")))
+    img_gate_on = bool(img_path and _img_gate_enabled())
+    img_n_fail = 0
+    img_n_infra = 0
+    img_n_partial = 0
+    img_n_gate = 0
+    img_floors: List[float] = []
+    rel_judged = 0
+    rel_passed = 0
+    rel_errors = 0
+    rel_checked = 0
+    rel_active = 1
+    # 20261201 review P1-2: checkpoint-comparable val numbers.  The shaped
+    # ``val_reward`` carries the group-dynamic floor (a checkpoint with MORE
+    # failures and higher surviving scores can look better), so the image
+    # path also reports an absolute reward (legit -> raw CTR, any failure ->
+    # fixed IMG_FAIL_REWARD), the raw CTR of legit plans only, and the
+    # failure rate split by reason.
+    abs_rewards: List[float] = []
+    legit_raw: List[float] = []
+    fail_by_reason: Dict[str, int] = {"parse": 0, "gate": 0, "render": 0,
+                                      "rel": 0}
 
     rewards: List[float] = []
     raw_scores: List[float] = []
@@ -109,6 +177,11 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
     tok_counts: List[int] = []
     adv_spreads: List[float] = []
     kl_vals: List[float] = []
+    # B1 Fix #6: per-case record for the paired val comparison (case id -> the
+    # case's mean reward / parse-ok share / relevance pass).  Written to
+    # val_base_cases.json at the baseline step so every later val pass can
+    # report a paired delta instead of comparing two unrelated means.
+    per_case: Dict[str, Dict[str, Any]] = {}
 
     # Round2 P0-2: validation is three stages so the expensive image renders
     # can run in parallel without touching the (GPU-bound, stateful) policy:
@@ -125,9 +198,14 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
             bundle = policy.sample(case, group_size=group_size,
                                    temperature=temperature, top_p=top_p,
                                    seed=s_seed)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "rl_fatal", False):
+                raise  # vLLM integrity / relevance gate: stop, never mask
             rewards.extend([fail_reward] * group_size)
             parse_oks.extend([False] * group_size)
+            if img_path:
+                abs_rewards.extend([float(fail_reward)] * group_size)
+                fail_by_reason["parse"] += group_size
             continue
 
         samples = bundle.get("samples") or []
@@ -149,8 +227,18 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
             if ok and plan is not None and not gok:
                 gate_fail_n += 1
 
+        img_rejects: Dict[int, str] = {}
+        if img_gate_on:
+            n_cand = len(bundle.get("candidates") or [])
+            for g, (ok, plan, _e) in enumerate(parsed):
+                if ok and plan is not None:
+                    why = img_gate_reason(plan, case, n_cand)
+                    if why is not None:
+                        img_rejects[g] = why
+
         states.append({"case": case, "bundle": bundle, "samples": samples,
-                       "parsed": parsed, "gate_oks": gate_oks})
+                       "parsed": parsed, "gate_oks": gate_oks,
+                       "img_rejects": img_rejects})
 
     # -- stage B: score plans ------------------------------------------------
     scored: Dict[Tuple[int, int], Dict[str, Any]] = {}
@@ -167,10 +255,11 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
                                              for (g, _p), v in zip(valid, vals)}
                 except Exception:  # noqa: BLE001
                     pass
-    elif rollout is not None and hasattr(rollout, "run_plan"):
-        # Image path: render + CTR-score each parsed plan.  The 900000 step
-        # offset keeps val images out of the training step_* dirs so neither
-        # run deletes the other's renderings.
+    elif img_path:
+        # Image path: RENDER each parsed, gate-passing plan (CTR scoring,
+        # relevance and the floor happen in stage C through the shared
+        # scheduler.evaluate_img_group, exactly like training).  The 900000
+        # step offset keeps val images out of the training step_* dirs.
         #
         # One plan holds one flux replica until all of its images are done
         # (rollout._lease), so a pool the size of the replica count keeps every
@@ -179,11 +268,14 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
         # single-replica node.
         jobs = [(si, g) for si, st in enumerate(states)
                 for g, (ok, p, _e) in enumerate(st["parsed"])
-                if ok and p is not None and st["gate_oks"].get(g, True)]
+                if ok and p is not None and st["gate_oks"].get(g, True)
+                and g not in st["img_rejects"]]
+        _render = (rollout.render_plan if hasattr(rollout, "render_plan")
+                   else rollout.run_plan)
 
         def _score(si: int, g: int) -> Tuple[int, int, Dict[str, Any]]:
             st = states[si]
-            return (si, g, rollout.run_plan(
+            return (si, g, _render(
                 st["case"], st["parsed"][g][1], step=900000 + int(step),
                 plan_idx=g, imgs_per_plan=imgs_per_plan))
 
@@ -220,28 +312,50 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
         parsed = st["parsed"]
         gate_oks = st["gate_oks"]
         plan_scores: Dict[int, Optional[float]] = dict(st.get("plan_scores") or {})
-        plan_rewards: Dict[int, float] = {}
-        if plan_rm is None and rollout is not None and hasattr(rollout, "run_plan"):
-            for g, (ok, plan, _e) in enumerate(parsed):
-                if not (ok and plan is not None and gate_oks.get(g, True)):
-                    continue
-                rec = scored.get((si, g))
-                if rec is None:
-                    continue
-                if rec.get("score") is not None:
-                    plan_scores[g] = float(rec["score"])
-                    # Training rewards on ``rec["reward"]`` (score + the image
-                    # path's own shaping), so validation must too or the val
-                    # number will not track the training curve.  P1-3: a plan
-                    # whose render/CTR failed has score=None -> reward 0.0,
-                    # which reads as "healthy" (real CTR sits at +-8, median
-                    # slightly negative); use the same fail floor training
-                    # applies so val and mean_reward share one scale.
-                    plan_rewards[g] = float(rec.get("reward") or 0.0)
-                else:
-                    plan_rewards[g] = fail_reward
-
+        img_outs: Optional[List[Dict[str, Any]]] = None
+        case_rel: List[bool] = []
+        if img_path:
+            rendered = {g: rec for (si2, g), rec in scored.items() if si2 == si}
+            fin = rollout if hasattr(rollout, "finish_plan") else _NoFinish()
+            # PLAN_GATE (plan-RM content gate) is off on the image path, so
+            # gate_oks is all-True here; fold it in anyway for safety.
+            ok_list = [bool(ok and p is not None and gate_oks.get(g, True))
+                       for g, (ok, p, _e) in enumerate(parsed)]
+            img_outs, img_floor, _recs, rel_st = evaluate_img_group(
+                fin, case, ok_list, st["img_rejects"], rendered, fail_reward)
+            img_floors.append(img_floor)
+            rel_checked += rel_st["rel_checked"]
+            rel_errors += rel_st["rel_errors"]
+            if rel_st["rel_checked"]:
+                rel_active = min(rel_active, int(rel_st["rel_gate_active"]))
+            for o in img_outs:
+                stt = o["status"]
+                if stt == IMG_STATUS_OK:
+                    legit_raw.append(float(o["raw_score"]
+                                           if o["raw_score"] is not None
+                                           else o["reward"]))
+                elif stt == IMG_STATUS_PARSE_FAIL:
+                    fail_by_reason["parse"] += 1
+                elif stt == IMG_STATUS_GATE_FAIL:
+                    fail_by_reason["gate"] += 1
+                elif stt in IMG_FAIL_STATUSES:
+                    fail_by_reason["render"] += 1
+                elif stt in (IMG_STATUS_REL_FAIL, IMG_STATUS_REL_UNJUDGED):
+                    fail_by_reason["rel"] += 1
+                if o["status"] in IMG_FAIL_STATUSES:
+                    img_n_fail += 1
+                if o.get("infra"):
+                    img_n_infra += 1
+                if o["status"] == IMG_STATUS_PARTIAL:
+                    img_n_partial += 1
+                if o["status"] == IMG_STATUS_GATE_FAIL:
+                    img_n_gate += 1
+                if o["raw_score"] is not None and o["rel_pass"] is not None:
+                    rel_judged += 1
+                    rel_passed += int(bool(o["rel_pass"]))
+                    case_rel.append(bool(o["rel_pass"]))
         case_rews: List[float] = []
+        case_abs: List[float] = []
         for g, s in enumerate(samples):
             ok, plan, _errs = parsed[g]
             parse_oks.append(ok)
@@ -249,6 +363,37 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
             if ok and plan is not None:
                 pt = plan.get("plan") or ""
                 cjk_ratios.append(float(plan_content_stats(pt)["cjk_ratio"]))
+            if img_outs is not None:
+                # Image path: reward comes verbatim from the shared outcome;
+                # val_score keeps the RAW (unshaped, unfloored) CTR.
+                o = img_outs[g] if g < len(img_outs) else None
+                if o is None:
+                    rew = fail_reward
+                    rew_abs = fail_reward
+                else:
+                    rew = float(o["reward"])
+                    rew_abs = (float(o["raw_score"]
+                                     if o["raw_score"] is not None
+                                     else o["reward"])
+                               if o["status"] == IMG_STATUS_OK
+                               else float(fail_reward))
+                    if o["raw_score"] is not None:
+                        raw_scores.append(float(o["raw_score"]))
+                    if rows_out is not None:
+                        rows_out.append({
+                            "case_id": str(case.get("carousel_id")),
+                            "plan_idx": g, "reward": rew,
+                            "status": o["status"],
+                            "raw_score": o["raw_score"],
+                            "rel_pass": o["rel_pass"], "floor": o["floor"],
+                            "reward_abs": rew_abs,
+                            "infra": bool(o.get("infra"))})
+                case_rews.append(rew)
+                case_abs.append(rew_abs)
+                rewards.append(rew)
+                abs_rewards.append(rew_abs)
+                continue
+            if ok and plan is not None:
                 if not gate_oks.get(g, True):
                     # Gated out: training assigns the fail floor to these and
                     # never scores them, so val must do the same.
@@ -258,8 +403,6 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
                     if v is not None:
                         raw_scores.append(float(v))
                     base = float(v) if v is not None else fail_reward
-                    if g in plan_rewards:
-                        base = float(plan_rewards[g])
                     pen = float(guard.penalty(pt)) if guard_on else 0.0
                     rew = base - pen
             else:
@@ -270,6 +413,24 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
         if case_rews:
             advs = group_advantages(case_rews)
             adv_spreads.append(max(advs) - min(advs))
+
+        # B1 Fix #6: one paired-comparison record per case.
+        _cid = str(case.get("carousel_id") or case.get("item_id") or si)
+        _n_ok = sum(1 for ok in (parsed[g][0] for g in range(len(parsed))) if ok)
+        _shaped = (sum(case_rews) / len(case_rews)) if case_rews else None
+        per_case[_cid] = {
+            # Image path: the PAIRED score is the absolute reward (fixed
+            # failure value, no group-dynamic floor) so two checkpoints are
+            # compared on one scale; the shaped mean is kept alongside.
+            "score": ((sum(case_abs) / len(case_abs)) if case_abs
+                      else _shaped),
+            "score_shaped": _shaped,
+            "parse_ok": (_n_ok / len(parsed)) if parsed else None,
+            # 20261201: real relevance pass share among the judged renders
+            # (None when nothing was judged: plan path / gate off / no CTR).
+            "rel_pass": ((sum(case_rel) / len(case_rel)) if case_rel
+                         else None),
+        }
 
         # Optional ref-KL check on val completions (no grad)
         bundle = st["bundle"]
@@ -298,8 +459,47 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
             import shutil
             shutil.rmtree(val_dir, ignore_errors=True)
 
+    # B1 Fix #6: paired comparison against the baseline val pass.  The first
+    # pass (step 0, or the first pass of a resumed run) writes the per-case
+    # baseline; every later pass reports mean/median delta, win/tie/loss and
+    # the sign-test p-value over the SAME cases.
+    delta_out: Dict[str, Any] = {
+        "val_delta_mean": None, "val_delta_pos": None, "val_delta_p": None}
+    if out_dir:
+        base_path = os.path.join(out_dir, "val_base_cases.json")
+        cur_scores = {cid: (rec.get("score") if isinstance(rec, dict) else None)
+                      for cid, rec in per_case.items()}
+        if int(step) == 0 or not os.path.isfile(base_path):
+            try:
+                with open(base_path, "w", encoding="utf-8") as f:
+                    json.dump(per_case, f, ensure_ascii=False, indent=1)
+            except Exception as exc:  # noqa: BLE001 - never kill a step
+                print(f"[rl.val] cannot write {base_path}: {exc!r}",
+                      flush=True)
+        else:
+            try:
+                with open(base_path, encoding="utf-8") as f:
+                    base = json.load(f) or {}
+                base_scores = {cid: (rec.get("score")
+                                     if isinstance(rec, dict) else rec)
+                               for cid, rec in base.items()}
+                st = paired_delta_stats(base_scores, cur_scores)
+                if st.get("mean") is not None:
+                    delta_out = {
+                        "val_delta_mean": round(float(st["mean"]), 4),
+                        "val_delta_pos": (int(st["pos"]) if st["n"] else None),
+                        "val_delta_p": (round(float(st["p"]), 4)
+                                        if st.get("p") is not None else None),
+                        "val_delta_n": int(st["n"]),
+                        "val_delta_win": int(st["win"]),
+                        "val_delta_tie": int(st["tie"]),
+                        "val_delta_loss": int(st["loss"]),
+                    }
+            except Exception as exc:  # noqa: BLE001 - never kill a step
+                print(f"[rl.val] paired delta failed: {exc!r}", flush=True)
+
     n_tot = len(parse_oks)
-    return {
+    result = {
         "val_cases": len(val_cases),
         "val_reward": round(sum(rewards) / len(rewards), 4) if rewards else None,
         "val_score": round(sum(raw_scores) / len(raw_scores), 4) if raw_scores else None,
@@ -315,6 +515,50 @@ def _eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
         "val_gate_fail_n": int(gate_fail_n) if gate_on else None,
         "val_seconds": round(time.time() - t0, 2),
     }
+    if img_path:
+        # 20261201: image-path val diagnostics, same definitions as the
+        # training step row (img_fail_rate / gate_fail_rate / rel_*).
+        result.update({
+            "val_img_fail_rate": (round(img_n_fail / n_tot, 4)
+                                  if n_tot else None),
+            "val_img_partial_n": int(img_n_partial),
+            # round3 P1-A: infra failures (FLUX / relevance down) inside the
+            # failure counts; they still count as -20 in val_reward_abs.
+            "val_img_infra_fail_n": int(img_n_infra),
+            "val_img_gate_fail_rate": (round(img_n_gate / n_tot, 4)
+                                       if (n_tot and img_gate_on) else None),
+            "val_rel_pass_rate": (round(rel_passed / rel_judged, 4)
+                                  if rel_judged else None),
+            "val_rel_gate_active": (int(rel_active)
+                                    if _img_rel_gate_enabled() else 0),
+            "val_rel_error_rate": (round(rel_errors / rel_checked, 4)
+                                   if rel_checked else None),
+            "val_floor_mean": (round(sum(img_floors) / len(img_floors), 4)
+                               if img_floors else None),
+            # 20261201 review P1-2: checkpoint-comparable numbers.
+            "val_reward_abs": (round(sum(abs_rewards) / len(abs_rewards), 4)
+                               if abs_rewards else None),
+            "val_raw_ctr_legit_mean": (round(sum(legit_raw) / len(legit_raw), 4)
+                                       if legit_raw else None),
+            "val_fail_rate": (round(sum(fail_by_reason.values()) / n_tot, 4)
+                              if n_tot else None),
+        })
+        for _k, _v in fail_by_reason.items():
+            result[f"val_fail_rate_{_k}"] = (round(_v / n_tot, 4)
+                                             if n_tot else None)
+    # B1 Fix #6: paired delta keys (None until a baseline exists).  Merged last
+    # so a future key cannot shadow a base val metric.
+    result.update(delta_out)
+    return result
+
+
+class _NoFinish:
+    """finish_plan shim for rollouts that only expose ``run_plan`` (already
+    CTR-scored) -- e.g. lightweight test doubles."""
+
+    @staticmethod
+    def finish_plan(case: Dict[str, Any], rec: Dict[str, Any]) -> Dict[str, Any]:
+        return rec
 
 
 def _enter_eval_mode(policy: Any) -> Optional[bool]:
@@ -357,7 +601,8 @@ def eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
                    temperature: float = 1.0, top_p: float = 0.95,
                    seed: Optional[int] = None,
                    kl_coef: float = 0.0, ref_kl: bool = False,
-                   imgs_per_plan: int = 2
+                   imgs_per_plan: int = 2,
+                   out_dir: Optional[str] = None
                    ) -> Dict[str, Any]:
     """Validation shard pinned to ``eval()`` (C5).
 
@@ -371,6 +616,7 @@ def eval_val_shard(policy, rollout, val_cases: List[Dict[str, Any]],
         return _eval_val_shard(
             policy, rollout, val_cases, step, group_size=group_size,
             temperature=temperature, top_p=top_p, seed=seed,
-            kl_coef=kl_coef, ref_kl=ref_kl, imgs_per_plan=imgs_per_plan)
+            kl_coef=kl_coef, ref_kl=ref_kl, imgs_per_plan=imgs_per_plan,
+            out_dir=out_dir)
     finally:
         _restore_mode(policy, was_training)

@@ -33,7 +33,7 @@ from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 import policy as policy_mod
 
 CFG_PATH = os.path.join(
-    REPO_ROOT, "models", "SD", "Qwen3-VL-8B-Instruct", "config.json")
+    REPO_ROOT, "tmp", "models", "SD", "Qwen3-VL-8B-Instruct", "config.json")
 
 
 def tiny_model() -> "Qwen3VLForConditionalGeneration":

@@ -53,7 +53,7 @@ FALLBACK_SCORE = {"不相关": 0.0, "低相关": 0.3, "中相关": 0.65, "高相
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 DEFAULT_TRAIN = os.path.join(BASE, "carousel_query/carousel_query_gen_train.json")
 DEFAULT_TRAIN_SCORES = os.path.join(BASE, "carousel_query/carousel_query_gen_train_scores.json")
 DEFAULT_VAL = os.path.join(BASE, "carousel_query/carousel_query_gen_res.json")

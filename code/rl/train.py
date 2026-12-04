@@ -55,7 +55,7 @@ DEFAULT_CONFIG = os.path.join(REPO_ROOT, "code", "rl", "configs",
                               "grpo_train.yaml")
 RUN_DEBUG = os.path.join(REPO_ROOT, "code", "rl", "run_debug.py")
 DEFAULT_CASES_FILE = os.path.join(
-    REPO_ROOT, "data", "carousel_reward", "20261001_20261030_feed",
+    REPO_ROOT, "tmp", "benchmark", "carousel_reward", "20261001_20261030_feed",
     "image_gen_baseline", "cases.json")
 
 DEFAULTS: Dict[str, Any] = {

@@ -26,12 +26,12 @@ import time
 from typing import Any, Dict, List, Optional
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
-FEED = os.path.join(REPO, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 PLAN_DIR = os.path.join(FEED, "plan_infer")
 PLAN_EMB = os.path.join(FEED, "plan_emb.npz")
 CACHE = os.path.join(REPO, "tmp/cache/data")
 OLD_CTR_CKPT = "full_v1"
-# 规范（PRD.md）：outputs/ 只放 run 结果目录；scratch（state/log）进 tmp/，训练数据进 data/
+# 规范（PRD.md）：outputs/ 只放 run 结果目录；scratch（state/log）进 tmp/，训练数据进 tmp/benchmark/
 WORK = os.path.join(REPO, "tmp/plan_rm_auto")
 PAIRS_DIR = os.path.join(FEED, "plan_pairs")
 RUN_DIR = os.path.join(REPO, "outputs", time.strftime("%Y%m%d_%H%M%S") + "_plan_rm_auto")

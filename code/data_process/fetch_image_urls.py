@@ -5,8 +5,8 @@
   2. ImageUri --(ad.lego.core MGetImageUrlByUri)--> 图片 URL
 
 用法:
-  python3 data_process/fetch_image_urls.py                # 处理 data/carousel_reward 下全部 csv
-  python3 data_process/fetch_image_urls.py a.csv b.csv    # 处理指定 csv
+  python3 code/data_process/fetch_image_urls.py                # 处理 tmp/benchmark/carousel_reward 下全部 csv
+  python3 code/data_process/fetch_image_urls.py a.csv b.csv    # 处理指定 csv
 """
 
 import argparse
@@ -23,7 +23,8 @@ from overpass_ies_item_info.euler_gen.cpputil.service_rpc_idl.ugc.item_info_serv
 )
 from overpass_ad_lego_core.clients.rpc.ad_lego_core import AdLegoCoreClient
 
-DEFAULT_DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "carousel_reward")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "tmp", "benchmark", "carousel_reward")
 
 # 与验证通过的调用一致;ad.lego.core 需显式 idc,本机默认服务发现为空
 ITEM_INFO_TARGET = "sd://ies.item.info?idc=my2&cluster=online"
@@ -188,7 +189,7 @@ def process_csv(csv_path, uri_cache, url_cache):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("csvs", nargs="*", help="待处理的 csv 路径,缺省处理 data/carousel_reward 下全部 csv")
+    parser.add_argument("csvs", nargs="*", help="待处理的 csv 路径,缺省处理 tmp/benchmark/carousel_reward 下全部 csv")
     args = parser.parse_args()
     csv_paths = args.csvs or sorted(glob.glob(os.path.join(DEFAULT_DATA_DIR, "*.csv")))
     if not csv_paths:

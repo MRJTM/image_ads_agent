@@ -24,8 +24,24 @@ from model import CTRRewardModel  # noqa: E402
 from train import _auc  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-FEED = os.path.join(REPO, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
+CACHE = os.path.join(REPO, "tmp/cache/data")
 RUNS = os.path.join(REPO, "outputs")
+SRC_DIRS = (CACHE, FEED, os.path.join(FEED, "embedding"))
+
+
+def feat_path(name, vdim, settings):
+    """按 settings.vision_emb_file 定位该 run 的视觉侧特征文件（缺省回落到历史约定）。"""
+    vf = str((settings or {}).get("vision_emb_file") or "")
+    if vf.endswith(".npz"):
+        for base in SRC_DIRS:
+            p = os.path.join(base, vf)
+            if os.path.exists(p):
+                return p
+    if "plan" in name:
+        return os.path.join(FEED, "plan_emb.npz")
+    return (os.path.join(CACHE, "vision_emb.npz") if vdim == 512
+            else os.path.join(FEED, "embedding", "vision_emb_l14.npz"))
 
 
 def resolve(name):

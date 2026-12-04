@@ -21,7 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REWARD_DIR = REPO_ROOT / "code" / "reward"
-BASE = REPO_ROOT / "data/carousel_reward/20261001_20261030_feed/image_gen_baseline"
+BASE = REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline"
 CASES_JSON = BASE / "cases.json"
 RUNS_ROOT = BASE / "agent_baseline"
 

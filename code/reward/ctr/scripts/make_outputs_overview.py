@@ -115,7 +115,7 @@ def main():
         "每次训练/评估生成一个 `日期_时间戳_任务名` 子目录。",
         "- 训练目录：`settings.json`（配置）、`metrics.jsonl`（逐步指标）、`best.pt`/`ckpt.pt`（模型）、`done.json`（结束状态）",
         "- 评估目录（`*_eval_*`）：`results.txt` + `eval_settings.json`，不参与实验页展示",
-        "- 历史迁移：2026-11-05 按 PRD 重组目录，原 `reward/ctr/runs/*` 按 `settings.json` 的 `started_at` 重命名为当前目录名\n- 历史迁移：2026-11-25 把 143 个散落在 outputs 根目录的日志/临时目录清到 `tmp/`（`tmp/outputs_reorg_*.json` 有完整 manifest），pairs 数据移到 `data/carousel_reward/20261001_20261030_feed/plan_pairs/`\n",
+        "- 历史迁移：2026-11-05 按 PRD 重组目录，原 `reward/ctr/runs/*` 按 `settings.json` 的 `started_at` 重命名为当前目录名\n- 历史迁移：2026-11-25 把 143 个散落在 outputs 根目录的日志/临时目录清到 `tmp/`（`tmp/outputs_reorg_*.json` 有完整 manifest），pairs 数据移到 `tmp/benchmark/carousel_reward/20261001_20261030_feed/plan_pairs/`\n",
         "> 注意：表中 `best val AUC` 是各次训练**各自验证集**上的最优值，验证集不同时不能横向比较。",
         "> 可比口径（同一严格 holdout + campaign 聚类 bootstrap）见下方「评估记录」。\n",
         "| 目录 | 启动时间 | 实验 | 目的 | 关键 setting（训练/验证对；编码器；结构） | best val AUC |",
@@ -157,7 +157,7 @@ def main():
               "1. `outputs/` 根目录只允许 `YYYYMMDD_HHMMSS_任务名/` 子目录 + `overview.md`；不放任何散文件。",
               "2. 每个训练/评估/生成 run 一个目录，目录内放 `settings.json`（或 `eval_settings.json`）、`metrics.jsonl`、模型、`done.json`/`results.txt`、`run.log`。",
               "3. 日志、心跳、探针、smoke json、orchestrator state 一律放 `tmp/`（`tmp/logs/`、`tmp/<任务名>/`），不进 `outputs/`。",
-              "4. 训练数据派生物（pairs csv/json、特征 npz）放 `data/<数据集>/`，例如 `data/carousel_reward/20261001_20261030_feed/plan_pairs/`。",
+              "4. 训练数据派生物（pairs csv/json、特征 npz）放 `tmp/benchmark/<数据集>/`，例如 `tmp/benchmark/carousel_reward/20261001_20261030_feed/plan_pairs/`。",
               "5. RL 保留 `outputs/rl/<run>/` 二级结构（代码约定），但 `<run>` 名里必须带日期。",
               "6. 新增 run 后要重跑本脚本刷新本文件；检查违规用 `python3 code/tools/check_outputs_layout.py`。",
               ""]

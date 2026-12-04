@@ -58,7 +58,7 @@ if os.environ.get("SCORE_ALLOW_QWEN_FAST_PATH") != "1":
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REWARD_DIR = Path(__file__).resolve().parent
-BASE = REPO_ROOT / "data/carousel_reward/20261001_20261030_feed"
+BASE = REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed"
 IMAGE_GEN_BASE = BASE / "image_gen_baseline"
 DEFAULT_CASES_JSON = IMAGE_GEN_BASE / "cases.json"
 OUTPUTS_DIR = REPO_ROOT / "outputs"
@@ -572,6 +572,83 @@ def _ctr_attrs(case: dict, n_img: int) -> dict:
     return attrs
 
 
+CTR_BACKENDS = ("big2", "v3")
+
+
+def ctr_backend() -> str:
+    """SCORE_CTR_BACKEND: unset / "" / "big2" / "default" -> big2_v1_pool (default); "v3" -> ctr_v3.
+    Any other value raises ValueError (a typo must not silently fall back to big2)."""
+    raw = os.environ.get("SCORE_CTR_BACKEND", "").strip().lower()
+    if raw in ("", "big2", "default"):
+        return "big2"
+    if raw == "v3":
+        return "v3"
+    raise ValueError(f"unknown SCORE_CTR_BACKEND={raw!r} (allowed: unset, big2, v3)")
+
+
+def _score_v3_module():
+    v3_dir = str(REWARD_DIR / "ctr_v3")
+    if v3_dir not in sys.path:
+        sys.path.insert(0, v3_dir)
+    import score_v3  # noqa: PLC0415
+
+    return score_v3
+
+
+class CtrNotReady(RuntimeError):
+    pass
+
+
+def ctr_readiness_probe(device: str | None = None, *, raise_on_error: bool | None = None) -> dict:
+    """Startup check that the configured CTR scorer (big2 or v3, incl. bundle + OCR) can score an image.
+
+    Scores two synthetic 256x256 noise PNGs (noise keeps them > 1 KB for _valid_image). Returns a status dict;
+    raises CtrNotReady when the scorer is not usable unless raise_on_error=False / IMG_CTR_PROBE_ON_ERROR=warn.
+    IMG_CTR_PROBE=0 skips it.
+    """
+    import random
+    import tempfile
+    import time as _time
+
+    if os.environ.get("IMG_CTR_PROBE", "1") == "0":
+        return {"ctr_probe": "disabled"}
+    if raise_on_error is None:
+        raise_on_error = os.environ.get("IMG_CTR_PROBE_ON_ERROR", "fail") != "warn"
+    t0 = _time.time()
+    err, res, backend = None, None, None
+    try:
+        backend = ctr_backend()
+        from PIL import Image
+
+        rng = random.Random(20261202)
+        with tempfile.TemporaryDirectory(prefix="ctr_probe_") as td:
+            paths = []
+            for i in range(2):
+                p = os.path.join(td, f"probe{i}.png")
+                Image.frombytes("RGB", (256, 256), bytes(rng.getrandbits(8) for _ in range(256 * 256 * 3))).save(p)
+                paths.append(p)
+            res = score_ctr({"carousel_id": "__ctr_probe__", "title": "probe", "query": ""}, paths, device=device)
+        if not isinstance(res, dict) or res.get("score") is None:
+            err = (res or {}).get("error") if isinstance(res, dict) else f"bad result {res!r}"
+        else:
+            import math as _math
+
+            if not _math.isfinite(float(res["score"])):
+                err = f"non-finite score {res['score']}"
+    except Exception as e:  # noqa: BLE001
+        err = f"{type(e).__name__}: {e}"
+    st = {"ctr_backend": backend, "ctr_probe_ok": int(err is None), "ctr_probe_error": err,
+          "ctr_probe_score": None if not isinstance(res, dict) else res.get("score"),
+          "ctr_model": None if not isinstance(res, dict) else res.get("model", "big2_v1_pool" if backend == "big2" else None),
+          "ctr_probe_seconds": round(_time.time() - t0, 2)}
+    if backend == "v3" and err is None:
+        st["ctr_v3_bundle"] = os.environ.get("SCORE_CTR_V3_BUNDLE")
+    print(f"[ctr] readiness probe: {st}", flush=True)
+    if err is not None and raise_on_error:
+        raise CtrNotReady(f"CTR scorer not ready ({backend}): {err}")
+    return st
+
+
 def score_ctr(
     case: dict,
     image_paths: list[str],
@@ -581,6 +658,13 @@ def score_ctr(
     clip_name: str | None = None,
 ) -> dict:
     """同广告内的 CTR reward 相对分（不是 pCTR，不能跨广告比较）。"""
+    # 可选后端（默认不变）：SCORE_CTR_BACKEND=v3 -> code/reward/ctr_v3/score_v3.py（去文字偏置的 CTR RM v3）
+    try:
+        backend = ctr_backend()
+    except ValueError as e:   # unknown value: never fall back silently to big2
+        return {"score": None, "note": "同广告内相对分", "error": str(e)}
+    if backend == "v3":
+        return _score_v3_module().score_ctr(case, image_paths, device=device, clip_name=clip_name)
     ckpt = Path(ckpt) if ckpt else _env_path("SCORE_CTR_CKPT", DEFAULT_CTR_CKPT)
     device = _clip_device(device)
     clip_name = clip_name or os.environ.get("SCORE_CLIP_MODEL", DEFAULT_CTR_CLIP)

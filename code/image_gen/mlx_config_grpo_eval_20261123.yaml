@@ -55,7 +55,7 @@ jobRunParams:
 
     # --- eval protocol (identical for base and adapter) ------------------
     EVAL_CASES: "12"
-    CASES_FILE: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+    CASES_FILE: tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
     GROUP_SIZE: "4"
     IMGS_PER_PLAN: "2"
     SEED: "20261123"

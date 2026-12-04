@@ -22,21 +22,44 @@ import os
 import random
 import ssl
 import sys
+import threading
 import time
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
-FEED = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 PAIRS_CSV = os.path.join(FEED, "feed_pairs_all_v2_with_img_url.csv")
 URL_PARSE = os.path.join(FEED, "url_parse/url_parse_res.json")
 OUT_DIR = os.path.join(FEED, "plan_infer")
 IMG_CACHE = "/tmp/ctrplan_img"
 
-MODELHUB_BASE = "https://gpt-i18n.byteintl.net/gpt/openapi/online/v2/crawl"
-MODELHUB_MODEL = "gemini-3.8-flash"
+MODELHUB_BASE = os.environ.get("MODELHUB_BASE",
+                               "https://gpt-i18n.byteintl.net/gpt/openapi/online/v2/crawl")
+MODELHUB_MODEL = os.environ.get("MODELHUB_MODEL", "gemini-3.8-flash")
 MODELHUB_AK = os.environ.get("MODELHUB_AK", "")
+MODELHUB_QPS = float(os.environ.get("MODELHUB_QPS", "2.2"))
+MODELHUB_RETRIES = int(os.environ.get("MODELHUB_RETRIES", "8"))
+_QPS_LOCK = threading.Lock()
+_QPS_NEXT = [0.0]
+# revgen 与 url_parse LLM 共用出口：图片下载单独限并发，别把带宽打满拖慢 LLM。
+IMG_DL_CONCURRENCY = int(os.environ.get("IMG_DL_CONCURRENCY", "8"))
+_IMG_DL_SEM = threading.Semaphore(max(1, IMG_DL_CONCURRENCY))
+
+
+def _rate_wait():
+    """Global token bucket across revgen workers (one AK, ~2.5 QPS ceiling)."""
+    if MODELHUB_QPS <= 0:
+        return
+    with _QPS_LOCK:
+        now = time.time()
+        slot = max(now, _QPS_NEXT[0])
+        _QPS_NEXT[0] = slot + 1.0 / MODELHUB_QPS
+    delay = slot - time.time()
+    if delay > 0:
+        time.sleep(delay)
 
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
@@ -54,12 +77,13 @@ Return STRICT JSON only (no markdown fence):
 {"query": "...", "plan": "...", "imgs": {"img1": {"prompt": "...", "ref": ["R0"]}, ...}}
 
 Rules:
-- "query": a short realistic TikTok search query a shopper would type to find this product (lowercase, 2-5 words).
-- "plan": Chinese, 2-3 sentences, describing the carousel as a whole: how many images, the order, what each one emphasises (卖点/场景/特写), consistent with the images you were shown.
+- "query": a short realistic TikTok search query a shopper would type to find this product (lowercase, 2-5 words, English).
+- "plan": English, 2-3 sentences, describing the carousel as a whole: how many images, the order, what each one emphasises (selling point / scene / close-up), consistent with the images you were shown. Write it in English only; never output Chinese characters anywhere.
 - "imgs": exactly one entry per input image, keys img1..imgN in the same order as the images given.
   - "prompt": English, one paragraph, vertical 9:16 commercial photo prompt describing subject, scene, style, any overlay text you can read.
   - "ref": list of reference-image ids the image would use, from the provided R ids (e.g. ["R0"]); use [] if none fits.
 - Never invent product facts that contradict the landing page parse.
+- Every string value in the JSON must be English (no CJK characters).
 """
 
 
@@ -103,25 +127,47 @@ def load_carousels() -> Dict[str, Dict[str, Any]]:
     return out
 
 
+_NORM_IDX: Dict[int, Dict[str, Any]] = {}
+_NORM_IDX_LOCK = threading.Lock()
+
+
+def _norm_index(parse: Dict[str, Any]) -> Dict[str, Any]:
+    """归一化 URL -> 解析结果的一次性索引。
+
+    全量 78,947 个 carousel 都走 load_page，而 external_url 基本都带 tracking 参数、
+    精确匹配必然 miss；原来的线性回退每条要扫 15,912 个 key 并逐个 norm_url，
+    GIL 下 40 线程等同于串行几十分钟。索引语义与线性扫描一致（保留首个命中）。
+    """
+    key = id(parse)
+    idx = _NORM_IDX.get(key)
+    if idx is not None:
+        return idx
+    with _NORM_IDX_LOCK:
+        idx = _NORM_IDX.get(key)
+        if idx is None:
+            idx = {}
+            for k, v in parse["results"].items():
+                idx.setdefault(norm_url(k), v)
+            _NORM_IDX[key] = idx
+    return idx
+
+
 def load_page(parse: Dict[str, Any], url: str) -> Optional[Dict[str, Any]]:
     rec = parse["results"].get(url)
     if rec:
         return rec
     # 落地页带 tracking 参数时按归一化 URL 回退匹配
-    target = norm_url(url)
-    for k, v in parse["results"].items():
-        if norm_url(k) == target:
-            return v
-    return None
+    return _norm_index(parse).get(norm_url(url))
 
 
 def fetch_image(url: str, path: str) -> bool:
     if os.path.exists(path) and os.path.getsize(path) > 1024:
         return True
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
-            data = r.read()
+        with _IMG_DL_SEM:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30, context=CTX) as r:
+                data = r.read()
         if len(data) < 512:
             return False
         open(path, "wb").write(data)
@@ -169,15 +215,46 @@ def build_payload(car: Dict[str, Any], page: Dict[str, Any], img_paths: List[str
 
 def call_model(payload: Dict[str, Any], timeout: int = 180) -> Dict[str, Any]:
     url = f"{MODELHUB_BASE}/openai/deployments/{MODELHUB_MODEL}/chat/completions"
-    req = urllib.request.Request(
-        url, data=json.dumps(payload).encode(), method="POST",
-        headers={"Content-Type": "application/json", "api-key": MODELHUB_AK},
-    )
-    t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
-        body = json.loads(r.read().decode())
-    txt = body["choices"][0]["message"].get("content") or ""
-    return {"text": txt, "seconds": round(time.time() - t0, 1), "usage": body.get("usage")}
+    data = json.dumps(payload).encode()
+    last = None
+    for attempt in range(MODELHUB_RETRIES):
+        _rate_wait()
+        req = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/json", "api-key": MODELHUB_AK},
+        )
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
+                body = json.loads(r.read().decode())
+            choices = body.get("choices") or []
+            if not choices:
+                last = f"no choices: {json.dumps(body, ensure_ascii=False)[:300]}"
+                time.sleep(min(60, 2 ** attempt))
+                continue
+            txt = choices[0]["message"].get("content") or ""
+            if not txt.strip():
+                last = f"empty content finish={choices[0].get('finish_reason')}"
+                time.sleep(min(30, 2 * (attempt + 1)))
+                continue
+            return {"text": txt, "seconds": round(time.time() - t0, 1), "usage": body.get("usage")}
+        except urllib.error.HTTPError as e:
+            raw = ""
+            try:
+                raw = e.read().decode()[:300]
+            except Exception:
+                pass
+            last = f"HTTP {e.code}: {raw}"
+            # 403/429/-2001 are auth/quota/rate-limit responses: retry with backoff,
+            # never let them pass as success.
+            if e.code in (403, 408, 425, 429, 500, 502, 503, 504) or "-2001" in raw:
+                time.sleep(min(90, 2 ** attempt))
+                continue
+            raise RuntimeError(last)
+        except Exception as e:
+            last = f"{type(e).__name__}: {str(e)[:160]}"
+            time.sleep(min(30, 2 * (attempt + 1)))
+    raise RuntimeError(f"api failed after {MODELHUB_RETRIES} attempts: {last}")
 
 
 def parse_json_block(txt: str) -> Optional[Dict[str, Any]]:
@@ -277,6 +354,8 @@ def main() -> int:
     print(f"待处理 {len(todo)} 个 carousel，workers={args.workers}，模型={MODELHUB_MODEL}")
     stats: Dict[str, int] = {}
     t0 = time.time()
+    os.makedirs(OUT_DIR, exist_ok=True)
+    progress_path = os.path.join(OUT_DIR, "_progress.json")
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
         futs = {ex.submit(process_one, c, parse): c["carousel_id"] for c in todo}
         for n, fut in enumerate(as_completed(futs), 1):
@@ -288,6 +367,15 @@ def main() -> int:
             if n % 20 == 0 or n == len(todo):
                 el = time.time() - t0
                 print(f"  [{n}/{len(todo)}] {el:.0f}s  {stats}  ({el / n:.1f}s/条)")
+                try:
+                    tmp = progress_path + ".tmp"
+                    json.dump({"done": n, "total": len(todo), "stats": stats,
+                               "elapsed_s": round(el, 1),
+                               "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                              open(tmp, "w"), ensure_ascii=False)
+                    os.replace(tmp, progress_path)
+                except OSError:
+                    pass
     print("完成：", stats, f"总耗时 {time.time() - t0:.0f}s")
     return 0
 

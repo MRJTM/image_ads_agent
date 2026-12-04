@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from toapis_image import generate  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
 CASES = os.path.join(BASE, "cases.json")
 OUT = os.path.join(BASE, "outputs")
 MISSING = os.path.join(BASE, "h3_missing.json")

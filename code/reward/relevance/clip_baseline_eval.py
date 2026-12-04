@@ -3,7 +3,7 @@
 
 Data
 ----
-  val queries : data/carousel_reward/20261001_20261030_feed/carousel_query/
+  val queries : tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/
                 carousel_query_gen_res.json   (1,000 carousels x 20 queries)
   GT scores   : .../carousel_query_gen_scores.json
   carousels   : .../carousel_info/carousels.json
@@ -72,7 +72,7 @@ ID_TO_LABEL = {i: name for i, name in enumerate(LEVELS)}
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__)))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 DEFAULT_VAL = os.path.join(BASE, "carousel_query/carousel_query_gen_res.json")
 DEFAULT_SCORES = os.path.join(BASE, "carousel_query/carousel_query_gen_scores.json")
 DEFAULT_CARS = os.path.join(BASE, "carousel_info/carousels.json")

@@ -35,7 +35,7 @@
 
 - `clip_baseline_eval.py`：CLIP-only 相关性 baseline。冻结 CLIP ViT-L/14，query 走 text tower，carousel 取预计算 image features 的最大 cosine；零训练。
 - 验证集：1,000 个 carousel × 20 条 query（高/中/低/不相关各 5 条），来自
-  `data/carousel_reward/20261001_20261030_feed/carousel_query/carousel_query_gen_res.json`；
+  `tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/carousel_query_gen_res.json`；
   GT score 在 `carousel_query_gen_scores.json`。
 
 ## 运行
@@ -61,7 +61,7 @@ python3 code/reward/relevance/clip_baseline_eval.py
 ## 环境
 
 - CLIP-L/14 从本机共享 HF cache 读取：`HF_HOME=/mnt/bn/genai-global-apply-ml/zhijie/hf_cache`（脚本已设默认值，可用环境变量覆盖）。
-- 图像特征直接复用 `data/carousel_reward/20261001_20261030_feed/embedding/vision_emb_l14.npz`，不需要重新跑视觉编码。
+- 图像特征直接复用 `tmp/benchmark/carousel_reward/20261001_20261030_feed/embedding/vision_emb_l14.npz`，不需要重新跑视觉编码。
 
 ## CLIP 微调（relevance SFT）
 

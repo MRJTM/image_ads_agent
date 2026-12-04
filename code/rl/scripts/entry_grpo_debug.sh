@@ -34,20 +34,30 @@ export PLOG="$OUT/probe_${HOST_TAG}.log"
 ln -sfn "probe_${HOST_TAG}.log" "$OUT/probe.log" 2>/dev/null || true
 echo "run=$RUN_NAME host=$HOST_TAG" >> "$PLOG"
 
-# Runtime lr override: the multinode job's LR is baked into the submitted yaml,
-# but this entrypoint runs at container start, so a tuned value in
-# outputs/rl/lr_override.txt (one float) wins without resubmitting.  Missing,
-# empty or malformed file leaves the LR env/default untouched.
-LR_OVERRIDE_FILE=${LR_OVERRIDE_FILE:-$M/outputs/rl/lr_override.txt}
-if [ -s "$LR_OVERRIDE_FILE" ]; then
+# Runtime lr override (opt-in since round4): a tuned value in a one-float file
+# wins over the baked-in LR without resubmitting -- but ONLY when
+# LR_OVERRIDE_FILE is set explicitly.  The old default (the shared
+# outputs/rl/lr_override.txt) silently turned the 12-01 smoke's LR=1e-5 into a
+# stale 3e-5.  Missing, empty or malformed file leaves LR untouched.  The
+# effective LR and its source go to the probe log and (RL_LR_SOURCE) into
+# run_debug's settings.json.
+export RL_LR_SOURCE="env"
+[ -z "${LR:-}" ] && RL_LR_SOURCE="default"
+LR_OVERRIDE_FILE=${LR_OVERRIDE_FILE:-}
+if [ -n "$LR_OVERRIDE_FILE" ] && [ -s "$LR_OVERRIDE_FILE" ]; then
   LR_OV=$(head -n1 "$LR_OVERRIDE_FILE" | tr -d '[:space:]')
   if [[ "$LR_OV" =~ ^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$ ]]; then
-    echo "LR_OVERRIDE=${LR_OV} from ${LR_OVERRIDE_FILE}" >> "$PLOG"
+    echo "LR_OVERRIDE=${LR_OV} from ${LR_OVERRIDE_FILE} (was LR=${LR:-<unset>})" >> "$PLOG"
     LR="$LR_OV"
+    RL_LR_SOURCE="override_file"
+    export RL_LR_OVERRIDE_FILE_USED="$LR_OVERRIDE_FILE"
   else
     echo "LR_OVERRIDE_IGNORED invalid='${LR_OV}' from ${LR_OVERRIDE_FILE}" >> "$PLOG"
   fi
+elif [ -n "$LR_OVERRIDE_FILE" ]; then
+  echo "LR_OVERRIDE_IGNORED empty/missing file ${LR_OVERRIDE_FILE}" >> "$PLOG"
 fi
+echo "LR_EFFECTIVE=${LR:-<default>} source=${RL_LR_SOURCE} decay=${RL_LR_DECAY:-none} decay_steps=${RL_LR_DECAY_STEPS:-0(=max_steps)} warmup=${RL_LR_WARMUP_STEPS:-0}" >> "$PLOG"
 
 # Container libcuda.so.1 can be a 0-byte placeholder; point at the real 535
 # userspace libs so torch sees the cards (same fix as run_agent_worker.sh).
@@ -118,7 +128,7 @@ STREAMS=${STREAMS:-16}   # ~184MB/s aggregate; more just thrashes FUSE
 CHUNKS=${CHUNKS:-4}
 BIG_MIB=${BIG_MIB:-256}
 STAGE_PASSES=${STAGE_PASSES:-3}          # copy passes per attempt (per-file retry)
-KLEIN_SRC=${KLEIN_SRC:-"$M/models/Flux/flux-3-image-klein"}
+KLEIN_SRC=${KLEIN_SRC:-"$M/tmp/models/black-forest-labs/flux-3-image-klein"}
 KLEIN_STAGE=${KLEIN_STAGE:-$STAGE_ROOT/klein}
 QWEN_STAGE=${QWEN_STAGE:-$STAGE_ROOT/qwen3vl8b}
 {
@@ -773,6 +783,12 @@ for phase in $PHASES; do
   fi
   PDIR="$OUT/$TAG"
   mkdir -p "$PDIR"
+  # round4: an explicit cosine/linear horizon that disagrees with this phase's
+  # step count is almost always a copied smoke value (50).
+  if [ -n "${RL_LR_DECAY_STEPS:-}" ] && [ "${RL_LR_DECAY_STEPS}" != "0" ] && \
+     [ "${RL_LR_DECAY_STEPS}" != "$STEPS" ]; then
+    echo "WARN RL_LR_DECAY_STEPS=${RL_LR_DECAY_STEPS} != phase steps=$STEPS (ignored: horizon follows max_steps unless RL_LR_DECAY_STEPS_FORCE=1)" >> "$PLOG"
+  fi
   echo "PHASE_START $TAG $(date -u +%H:%M:%S) replicas=$REP" >> "$PLOG"
   if [ "$LOCAL_DP" -gt 1 ]; then
     run_local_dp "$OV" "$STEPS" "$TAG" "$PDIR"
@@ -811,6 +827,21 @@ for phase in $PHASES; do
         fi
         echo "PHASE_RESUME $TAG skip incomplete adapter (no weights): $cand" >> "$PLOG"
       done <<< "$AD_CANDS"
+      # round4 P1-E: a restart after a fallback to adapter_best but before
+      # the first new checkpoint has no adapter_step* (best's own step dir is
+      # long pruned; run_debug now also materializes it).  Never restart from
+      # step 0 then: resume from adapter_best (run_debug reads its step from
+      # BEST.json -> start_step = best.step + 1).
+      if [ -z "$LAST_AD" ]; then
+        for cand in "$PDIR/adapter_best" "$PDIR"/rank*/adapter_best; do
+          [ -f "$cand/BEST.json" ] && [ -f "$cand/adapter_config.json" ] && \
+          { [ -f "$cand/adapter_model.safetensors" ] || \
+            [ -f "$cand/adapter_model.bin" ]; } || continue
+          LAST_AD="$cand"
+          echo "PHASE_RESUME $TAG no adapter_step*: falling back to $cand ($(head -c 200 "$cand/BEST.json"))" >> "$PLOG"
+          break
+        done
+      fi
       if [ -n "$LAST_AD" ]; then
         EXTRA_ARGS+=(--resume-from "$LAST_AD")
         echo "PHASE_RESUME $TAG from=$LAST_AD" >> "$PLOG"

@@ -148,8 +148,13 @@ class _ValImgRollout:
 
 
 class P02ValBudgetTest(_Env):
+    # 20261201: val now runs the training IMG_GATE before rendering; these
+    # budget tests use Chinese stand-in prompts, so the gate is switched off
+    # to keep exercising the render pool (gate parity is covered in
+    # test_imgctr_reward_parity).
     ENV = {"RL_VAL_MAX_CASES": None, "RL_VAL_EVERY": None,
-           "RL_VAL_CASES_FILE": None, "IMG_FAIL_REWARD": None}
+           "RL_VAL_CASES_FILE": None, "IMG_FAIL_REWARD": None,
+           "IMG_GATE": "0"}
 
     @staticmethod
     def _cases(n):
@@ -500,18 +505,33 @@ class P03EntryResumePickTest(_Env):
 # P1-3: failed val plan scores at the reward path's fail floor, not 0.0
 # ===========================================================================
 class P13ValFailFloorTest(_Env):
-    ENV = {"IMG_FAIL_REWARD": None, "RL_VAL_MAX_CASES": None}
+    # 20261201: val_reward now uses the training floor (an all-failed group
+    # lands on IMG_EMPTY_FLOOR, -25, exactly like run_step); the fixed
+    # IMG_FAIL_REWARD scale lives on in the checkpoint-comparable
+    # val_reward_abs.
+    ENV = {"IMG_FAIL_REWARD": None, "RL_VAL_MAX_CASES": None,
+           "IMG_GATE": "0", "IMG_EMPTY_FLOOR": None, "IMG_DYN_FLOOR": None}
 
     def test_image_path_failure_uses_fail_reward(self):
         roll = _ValImgRollout()
         summ = val_eval.eval_val_shard(
             _ValPolicy([_plan_json("方案" * 40)]), roll,
             [{"carousel_id": "0"}], step=0, group_size=2)
-        self.assertEqual(summ["val_reward"], -20.0)
+        self.assertEqual(summ["val_reward_abs"], -20.0)
+        self.assertEqual(summ["val_reward"], -25.0)   # training empty floor
         self.assertIsNone(summ["val_score"])
 
     def test_env_floor_is_respected(self):
         os.environ["IMG_FAIL_REWARD"] = "-7.5"
+        roll = _ValImgRollout()
+        summ = val_eval.eval_val_shard(
+            _ValPolicy([_plan_json("方案" * 40)]), roll,
+            [{"carousel_id": "0"}], step=0, group_size=2)
+        self.assertEqual(summ["val_reward_abs"], -7.5)
+
+    def test_static_floor_rollback_matches_training(self):
+        os.environ["IMG_FAIL_REWARD"] = "-7.5"
+        os.environ["IMG_DYN_FLOOR"] = "0"
         roll = _ValImgRollout()
         summ = val_eval.eval_val_shard(
             _ValPolicy([_plan_json("方案" * 40)]), roll,

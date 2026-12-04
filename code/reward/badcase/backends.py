@@ -456,7 +456,7 @@ class QwenBackend:
         self.name = "qwen"
         self.model_path = model_path or os.environ.get(
             "BADCASE_QWEN_MODEL",
-            "/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Qwen/Qwen3.8-27B",
+            "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3.8-27B",
         )
         self.model_name = self.model_path
         self.max_new_tokens = max_new_tokens

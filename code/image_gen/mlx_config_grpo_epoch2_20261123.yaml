@@ -62,7 +62,7 @@ jobRunParams:
     CASES: "0"
     MAX_STEPS: "50"
     CASES_PER_STEP: "2"
-    CASES_FILE: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+    CASES_FILE: tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
 
     # --- GRPO ------------------------------------------------------------
     GROUP_SIZE: "4"

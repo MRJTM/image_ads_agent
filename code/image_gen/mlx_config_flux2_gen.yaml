@@ -35,7 +35,7 @@ jobRunParams:
     export MODELS=flux-2-dev
     export HEARTBEAT=0
     export FLUX_STEPS=20
-    export FLUX2_EMBEDS=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/flux2_prompt_embeds.pt
+    export FLUX2_EMBEDS=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/flux2_prompt_embeds.pt
     export LIMIT=0
     bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/image_gen/scripts/entry_imagegen_infer.sh
   envsList:

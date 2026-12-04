@@ -40,5 +40,5 @@ jobRunParams:
     BAD_CASE_NGPU: "4"
     IMAGE_EDGE: "1280"
     MAX_NEW: "700"
-    OUT_DIR: "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen1280"
+    OUT_DIR: "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen1280"
 namespace: /user/caozhijie.07

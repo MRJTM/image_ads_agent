@@ -2,7 +2,7 @@
 """Back up all product/page images referenced by url_parse_res.json.
 
 Output:
-  data/carousel_reward/20261001_20261030_feed/url_parse_images/
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse_images/
     files/<xx>/<sha1(image_url)>.<ext>   # deduplicated image blobs
     manifest.json                        # page -> images + local paths + metadata
     downloads.jsonl                      # resumable per-image download log
@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 import requests
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 URL_PARSE_JSON = os.path.join(BASE, "url_parse/url_parse_res.json")
 OUT_DIR = os.path.join(BASE, "url_parse_images")
 FILES_DIR = os.path.join(OUT_DIR, "files")

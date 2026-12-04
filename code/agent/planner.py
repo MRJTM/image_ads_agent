@@ -41,13 +41,16 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_CASES = os.path.join(
-    REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"
+    REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"
 )
 DEFAULT_BASE = os.environ.get("TOAPIS_API_BASE", "https://toapis.cn/v1")
 DEFAULT_MODEL = os.environ.get("AGENT_MODEL", "gemini-3.6-flash")
 FALLBACK_MODEL = os.environ.get("AGENT_FALLBACK_MODEL", "deepseek-flash")
 MAX_REFS = 3  # contract: at most 3 generated images, so 3 candidates is enough
-MAX_IMGS = 3
+# B1 Fix #5: cap a plan at 2 images by default.  Fewer renders per plan means a
+# cheaper FLUX wave and a tighter carousel to score; PLAN_MAX_IMGS=3 restores
+# the old 3-image contract without a code change.
+MAX_IMGS = max(1, int(os.environ.get("PLAN_MAX_IMGS", "2") or 2))
 
 # Local Qwen3-VL backend defaults (task T5).
 PLANNER_BACKENDS = ("api", "qwen3vl")
@@ -98,6 +101,16 @@ Prompt norms (all prompts in English, 80-200 words):
 - Keep the visual style believable and commercially usable; no distorted hands,
   extra limbs, fake badges or invented logos.
 """
+
+# B1 Fix #5: rewrite the "1 to 3 images" hard rule to match MAX_IMGS (default
+# 2, env-overridable) so the prompt and ``validate_plan`` agree.  Anchored on
+# the literal rule text so the rest of the prompt is untouched.
+_IMG_KEY_LIST = ", ".join(f"img{i}" for i in range(1, MAX_IMGS + 1))
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace(
+    "- Produce 1 to 3 images. Keys must be exactly img1, img2[, img3] with no gaps.",
+    f"- Produce 1 to {MAX_IMGS} image"
+    f"{'s' if MAX_IMGS != 1 else ''}. Keys must be exactly {_IMG_KEY_LIST} "
+    "with no gaps.")
 
 
 # ---------------------------------------------------------------------------
@@ -449,7 +462,11 @@ def validate_plan(obj: Any, candidates: List[Dict[str, Any]]) -> Tuple[Optional[
 
     plan = obj.get("plan")
     if not isinstance(plan, str) or not plan.strip():
-        errs.append("plan must be a non-empty Chinese string")
+        # 20261201 review P0-1: this only checks "non-empty string"; the
+        # language is enforced by the RL gates (IMG_GATE_PLAN_CJK_MIN on the
+        # image path, PLAN_GATE_CJK on the plan-RM path), not here -- the old
+        # "Chinese" wording promised a check that never ran.
+        errs.append("plan must be a non-empty string (write it in Chinese)")
         plan = ""
 
     imgs = obj.get("imgs")

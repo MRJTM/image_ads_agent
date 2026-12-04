@@ -25,7 +25,7 @@ from typing import Dict, List
 import numpy as np
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
-FEED = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 PLAN_DIR = os.path.join(FEED, "plan_infer")
 OUT_NPZ = os.path.join(FEED, "plan_emb.npz")
 

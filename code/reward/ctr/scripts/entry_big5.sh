@@ -67,14 +67,14 @@ run() {  # run <name> <extra args...>
   echo "$(date -u +%T) done $name exit=${PIPESTATUS[0]}" >> "$PLOG"
 }
 
-BIG=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
-OUT=$M/data/carousel_reward/20261001_20261030_feed
+BIG=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+OUT=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed
 VIS=$OUT/embedding/vision_emb_l14.npz
 TXT=$OUT/embedding/text_emb_l14.npz
 echo "$(date -u +%T) [big5] using offline features: $VIS" >> "$PLOG"
 
 run big5_v1_pool --pairs-csv "$BIG" --vision-emb "$VIS" --text-emb "$TXT" --vision-dim 768 --text-dim 768 --split-date 20261027 --max-eval 20000
 run big5_v1_transformer --pairs-csv "$BIG" --vision-emb "$VIS" --text-emb "$TXT" --vision-dim 768 --text-dim 768 --vision-arch transformer --split-date 20261027 --max-eval 20000
-OLD=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv
+OLD=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv
 run big5_old_transformer --pairs-csv "$OLD" --vision-emb "$VIS" --text-emb "$TXT" --vision-dim 768 --text-dim 768 --vision-arch transformer --split-date 20261027 --max-eval 20000
 echo "$(date -u +%T) ALL_DONE" >> "$PLOG"

@@ -18,9 +18,9 @@ import torch
 from transformers import AutoProcessor, Mistral3ForConditionalGeneration
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
 CASES = os.path.join(BASE, "cases.json")
-MODEL = os.path.join(REPO_ROOT, "models/Flux/FLUX.2-dev")
+MODEL = os.path.join(REPO_ROOT, "tmp/models/black-forest-labs/FLUX.2-dev")
 OUT = os.path.join(BASE, "flux2_prompt_embeds.pt")
 
 

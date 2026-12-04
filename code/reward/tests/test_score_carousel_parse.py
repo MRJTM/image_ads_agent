@@ -264,7 +264,7 @@ class CaseResolutionTest(unittest.TestCase):
                 cases.write_text(json.dumps({
                     "https://x": {"carousel_id": "777", "query": "orig q",
                                   "product": {"name": "Widget"},
-                                  "reference_images": [{"local_path": "data/x.jpg"}]}
+                                  "reference_images": [{"local_path": "tmp/benchmark/x.jpg"}]}
                 }), encoding="utf-8")
                 t1 = {"carousel_id": "777", "query": "new q",
                       "imgs": {"img1": {"prompt": "p", "image": "/x/img1.png"}}}

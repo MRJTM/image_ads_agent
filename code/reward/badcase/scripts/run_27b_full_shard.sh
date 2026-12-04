@@ -12,7 +12,7 @@ GPU=${3:-$((IDX % 2))}
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 PY=${BADCASE_PY:-/mnt/bn/genai-global-apply-ml/zhijie/envs/unifiedreward/bin/python}
 MODEL=${QWEN_MODEL:-/mnt/local/localcache00/qwen38}
-OUT=${OUT_DIR:-$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval}
+OUT=${OUT_DIR:-$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval}
 MODELS=${GEN_MODELS:-original,gpt_image_2_6_sunburst,nano_banana_2_1,qwen_image_2_1,minimax_h3_image,qwen_image_edit_2511,flux_3_klein}
 
 export QWEN_FAST_PATH=0                       # torch reference kernels; fla 0.2.2 degenerates on 27B

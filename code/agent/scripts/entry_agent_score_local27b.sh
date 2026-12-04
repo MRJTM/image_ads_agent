@@ -7,7 +7,7 @@ export PYTHONUNBUFFERED=1
 
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 mkdir -p "$M/tmp/logs" "$M/tmp/agent_job"
-SRC27=/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Qwen/Qwen3.8-27B
+SRC27=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3.8-27B
 RUN_ID="run_$(date -u +%Y%m%dT%H%M%S)"
 PLOG="$M/tmp/agent_job/$RUN_ID"
 mkdir -p "$PLOG" "$M/outputs"

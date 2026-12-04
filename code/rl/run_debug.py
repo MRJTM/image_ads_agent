@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import itertools
+import math
 import os
 import shutil
 import subprocess
@@ -66,6 +67,17 @@ KEEP_BUSY = os.path.join(REPO_ROOT, "code", "image_gen", "scripts", "keep_gpu_bu
 
 def log(msg: str) -> None:
     print(f"[rl] {msg}", flush=True)
+
+
+def check_ctr_backend_for_reward_mode(reward_mode: str) -> None:
+    """20261202: the plan-ctr line (--reward-mode plan_rm) scores plan TEXT with PlanRM and never calls the image
+    CTR scorer, so SCORE_CTR_BACKEND (big2 / v3) has no effect there. Fail fast if it is set, so nobody believes a
+    plan_rm run used v3. Image modes are unaffected (their backend is checked by ctr_readiness_probe)."""
+    val = os.environ.get("SCORE_CTR_BACKEND", "").strip()
+    if reward_mode == "plan_rm" and val:
+        raise SystemExit(
+            f"SCORE_CTR_BACKEND={val!r} is set but --reward-mode plan_rm never uses the image CTR scorer "
+            "(PlanRM scores plan text only); it would have no effect. Unset SCORE_CTR_BACKEND for plan_rm runs.")
 
 
 def load_resume_adapter(policy: "Policy", path: str) -> None:
@@ -128,6 +140,15 @@ def _adapter_step_from_path(path: Optional[str]) -> Optional[int]:
     if not path:
         return None
     base = os.path.basename(os.path.normpath(os.path.abspath(str(path))))
+    if base == "adapter_best":
+        # round4 P1-E: the entry falls back to adapter_best when no complete
+        # adapter_stepNNN survives; its step lives in BEST.json.
+        try:
+            with open(os.path.join(str(path), "BEST.json"),
+                      encoding="utf-8") as f:
+                return int(json.load(f)["step"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
     if not base.startswith("adapter_step"):
         return None
     try:
@@ -458,8 +479,24 @@ def is_degenerate_step(m: Dict[str, Any], floor: float,
         return False
     ifr = m.get("img_fail_rate")
     if ifr is not None:
+        # round5 (round4_review P1-F): an infra burst (FLUX / relevance down)
+        # is not a degenerate POLICY.  Rows carrying the round4 split use the
+        # policy share of render failures only, and a step whose infra share
+        # exceeds RL_UTIL_IMG_INFRA_MAX (0.5) does not count a zero advantage
+        # spread (masked samples have advantage 0 by construction) -- that
+        # step belongs to RunGuard's infra-kind ``img_infra`` criterion.
         try:
-            return float(ifr) >= 0.5 or abs(adv_spread) < tol
+            pol = m.get("img_fail_rate_policy")
+            fail = float(pol) if pol is not None else float(ifr)
+            infra_burst = False
+            if m.get("img_infra_fail_rate") is not None:
+                try:
+                    imax = float(os.environ.get("RL_UTIL_IMG_INFRA_MAX", 0.5))
+                except (TypeError, ValueError):
+                    imax = 0.5
+                infra_burst = (imax > 0 and
+                               float(m.get("img_infra_fail_rate")) > imax)
+            return fail >= 0.5 or (abs(adv_spread) < tol and not infra_burst)
         except (TypeError, ValueError):
             return False
     return max(pf, unscored) >= fail_rate and adv_spread < adv_spread_tol
@@ -525,6 +562,22 @@ class RunGuard:
                   slope over the last ``trend_window`` (20) steps is <= 0
       nan_skip    optimizer step skipped for a non-finite loss/grad (F4)
       gate_fail   gate_fail_rate > ``gate_fail_max`` (0.5)  (M6)
+      tis_trust   ``mismatch_kl_p95 > mismatch_p95_max`` (image 0.12 /
+                  plan 0.05, RL_UTIL_MISMATCH_KL_P95_MAX), ``tis_clip_frac >
+                  tis_clip_max`` (0.05, RL_UTIL_TIS_CLIP_MAX),
+                  ``behavior_clip_frac`` > image 0.1 / plan 0.05
+                  (RL_UTIL_BEHAVIOR_CLIP_MAX) or ``behavior_ratio_p99`` >
+                  image 2.5 / plan 2.0 (RL_UTIL_BEHAVIOR_RATIO_P99_MAX): with old_lp
+                  recomputed the PPO ratio is ~1 and clip never fires, so the
+                  vLLM/HF gap is the only trust-region signal left
+      rel_gate    image path only: ``rel_gate_active == 0`` or
+                  ``rel_error_rate > rel_err_max`` (0.2, RL_UTIL_REL_ERR_MAX);
+                  only reachable with IMG_REL_GATE_ON_ERROR=degrade (the
+                  default fail mode raises before a row is written)
+      img_infra   image path only: ``img_infra_fail_rate`` >
+                  ``img_infra_max`` (0.5, RL_UTIL_IMG_INFRA_MAX) -- a FLUX /
+                  relevance outage; an INFRA-kind stop (resume continues from
+                  the newest checkpoint, no fallback to adapter_best)
       fedavg_skip ``fedavg_skip_rounds`` (2) consecutive skipped FedAvg rounds
                   (counted per round, not per step)
 
@@ -537,7 +590,13 @@ class RunGuard:
                  min_sm: float = 25.0, slow_factor: float = 2.0,
                  slow_window: int = 20, lora_eps: float = 1e-5,
                  trend_window: int = 20, gate_fail_max: float = 0.5,
-                 fedavg_skip_rounds: int = 2):
+                 fedavg_skip_rounds: int = 2, rel_err_max: float = 0.2,
+                 mismatch_p95_max: Optional[float] = None,
+                 tis_clip_max: Optional[float] = None,
+                 behavior_clip_max: Optional[float] = None,
+                 behavior_ratio_p99_max: Optional[float] = None,
+                 trust_explicit: bool = False,
+                 img_infra_max: float = 0.5):
         self.patience = int(patience)
         self.warmup = int(warmup)
         self.min_sm = float(min_sm)
@@ -547,12 +606,50 @@ class RunGuard:
         self.trend_window = int(trend_window)
         self.gate_fail_max = float(gate_fail_max)
         self.fedavg_skip_rounds = int(fedavg_skip_rounds)
+        self.rel_err_max = float(rel_err_max)
+        # round4: tis_trust thresholds.  ``None`` = not set explicitly -> the
+        # per-line default (TRUST_DEFAULTS_IMG on image rows, calibrated on the
+        # 12-01 smoke; TRUST_DEFAULTS_PLAN, the unchanged pre-round4 values,
+        # on plan-RM rows).  An explicit value applies to both lines.
+        self._trust_explicit_vals: Dict[str, Optional[float]] = {
+            "mismatch_p95_max": mismatch_p95_max,
+            "tis_clip_max": tis_clip_max,
+            "behavior_clip_max": behavior_clip_max,
+            "behavior_ratio_p99_max": behavior_ratio_p99_max}
+        self.mismatch_p95_max = self.thr("mismatch_p95_max", True)
+        self.tis_clip_max = self.thr("tis_clip_max", True)
+        self.behavior_clip_max = self.thr("behavior_clip_max", True)
+        self.behavior_ratio_p99_max = self.thr("behavior_ratio_p99_max", True)
+        # round4 (round3_verify P2): a FLUX/relevance outage is an INFRA stop,
+        # never a policy-kind degen_window.
+        self.img_infra_max = float(img_infra_max)
+        # round3 P1-D: tis_trust is uncalibrated; it applies to image rows
+        # by default and to plan-RM rows only when one of its env vars is set.
+        self.trust_explicit = bool(trust_explicit)
         self.seen = 0
         self.step_secs: List[float] = []
         self.rewards: List[float] = []
         self.streaks: Dict[str, int] = {k: 0 for k in (
-            "low_sm", "slow_step", "no_learning", "nan_skip", "gate_fail")}
+            "low_sm", "slow_step", "no_learning", "nan_skip", "gate_fail",
+            "rel_gate", "tis_trust", "img_infra")}
         self.fedavg_skip_streak = 0
+
+    # round4: smoke-calibrated (outputs/rl/imgctr_smoke_r3_20261201_w873d:
+    # behavior_clip_frac mean 0.053-0.058 max 0.069, ratio_p99 max 1.83,
+    # mismatch_kl_p95 max 0.093).  Plan-RM keeps the pre-round4 values.
+    TRUST_DEFAULTS_IMG = {"mismatch_p95_max": 0.12, "tis_clip_max": 0.05,
+                          "behavior_clip_max": 0.1,
+                          "behavior_ratio_p99_max": 2.5}
+    TRUST_DEFAULTS_PLAN = {"mismatch_p95_max": 0.05, "tis_clip_max": 0.05,
+                           "behavior_clip_max": 0.05,
+                           "behavior_ratio_p99_max": 2.0}
+
+    def thr(self, name: str, img: bool) -> float:
+        v = self._trust_explicit_vals.get(name)
+        if v is not None:
+            return float(v)
+        return float((self.TRUST_DEFAULTS_IMG if img
+                      else self.TRUST_DEFAULTS_PLAN)[name])
 
     @classmethod
     def from_env(cls) -> "RunGuard":
@@ -563,6 +660,15 @@ class RunGuard:
                 return float(e.get(k, d))
             except (TypeError, ValueError):
                 return d
+
+        def _opt(k: str) -> Optional[float]:
+            raw = str(e.get(k, "") or "").strip()
+            if not raw:
+                return None
+            try:
+                return float(raw)
+            except ValueError:
+                return None
         return cls(patience=int(_f("RL_UTIL_PATIENCE", 5)),
                    warmup=int(_f("RL_UTIL_WARMUP", 10)),
                    min_sm=_f("RL_UTIL_MIN_SM_MEAN", 25.0),
@@ -571,7 +677,18 @@ class RunGuard:
                    lora_eps=_f("RL_UTIL_LORA_EPS", 1e-5),
                    trend_window=int(_f("RL_UTIL_TREND_WINDOW", 20)),
                    gate_fail_max=_f("RL_UTIL_GATE_FAIL_MAX", 0.5),
-                   fedavg_skip_rounds=int(_f("RL_FEDAVG_SKIP_ROUNDS", 2)))
+                   fedavg_skip_rounds=int(_f("RL_FEDAVG_SKIP_ROUNDS", 2)),
+                   rel_err_max=_f("RL_UTIL_REL_ERR_MAX", 0.2),
+                   mismatch_p95_max=_opt("RL_UTIL_MISMATCH_KL_P95_MAX"),
+                   tis_clip_max=_opt("RL_UTIL_TIS_CLIP_MAX"),
+                   behavior_clip_max=_opt("RL_UTIL_BEHAVIOR_CLIP_MAX"),
+                   behavior_ratio_p99_max=_opt("RL_UTIL_BEHAVIOR_RATIO_P99_MAX"),
+                   img_infra_max=_f("RL_UTIL_IMG_INFRA_MAX", 0.5),
+                   trust_explicit=any(
+                       str(e.get(k, "")).strip() != "" for k in (
+                           "RL_UTIL_MISMATCH_KL_P95_MAX", "RL_UTIL_TIS_CLIP_MAX",
+                           "RL_UTIL_BEHAVIOR_CLIP_MAX",
+                           "RL_UTIL_BEHAVIOR_RATIO_P99_MAX")))
 
     def update(self, m: Dict[str, Any]) -> Optional[str]:
         """Feed one step row; returns a reason string when the run must stop.
@@ -624,6 +741,49 @@ class RunGuard:
             gfr = 0.0
         hits["gate_fail"] = bool(self.gate_fail_max > 0 and gfr > self.gate_fail_max)
 
+        # 20261201: a degraded relevance gate (fail-open) must be stoppable.
+        # Only rows that carry the fields (image path, IMG_REL_GATE on) count.
+        rel_hit = False
+        if "rel_gate_active" in m:
+            try:
+                rel_hit = int(m.get("rel_gate_active")) == 0
+            except (TypeError, ValueError):
+                rel_hit = False
+            try:
+                rer = float(m.get("rel_error_rate") or 0.0)
+            except (TypeError, ValueError):
+                rer = 0.0
+            rel_hit = rel_hit or (self.rel_err_max > 0 and rer > self.rel_err_max)
+        hits["rel_gate"] = bool(rel_hit)
+
+        def _fv(k: str) -> Optional[float]:
+            v = m.get(k)
+            try:
+                return None if v is None else float(v)
+            except (TypeError, ValueError):
+                return None
+        mk95 = _fv("mismatch_kl_p95")
+        tcf = _fv("tis_clip_frac")
+        bcf = _fv("behavior_clip_frac")
+        br99 = _fv("behavior_ratio_p99")
+        img_row = "img_fail_rate" in m
+        trust_on = img_row or self.trust_explicit
+        t_mk = self.thr("mismatch_p95_max", img_row)
+        t_tc = self.thr("tis_clip_max", img_row)
+        t_bc = self.thr("behavior_clip_max", img_row)
+        t_br = self.thr("behavior_ratio_p99_max", img_row)
+        hits["tis_trust"] = bool(trust_on and (
+            (t_mk > 0 and mk95 is not None and mk95 > t_mk)
+            or (t_tc > 0 and tcf is not None and tcf > t_tc)
+            or (t_bc > 0 and bcf is not None and bcf > t_bc)
+            or (t_br > 0 and br99 is not None and br99 > t_br)))
+        # round4: image rows only -- share of samples whose render/relevance
+        # failed for infrastructure reasons (masked from the loss).
+        iif = _fv("img_infra_fail_rate")
+        hits["img_infra"] = bool(img_row and self.img_infra_max > 0
+                                 and iif is not None
+                                 and iif > self.img_infra_max)
+
         reason = None
         for k, hit in hits.items():
             self.streaks[k] = self.streaks[k] + 1 if hit else 0
@@ -642,6 +802,164 @@ class RunGuard:
             if (reason is None and self.fedavg_skip_rounds > 0
                     and self.fedavg_skip_streak >= self.fedavg_skip_rounds):
                 reason = f"fedavg_skip x{self.fedavg_skip_streak} rounds"
+        return reason
+
+
+# ---------------------------------------------------------------------------
+# 20261201 review P0-3: policy-collapse stop conditions.
+#
+# The 11-30 img run collapsed at step 610-650 (parse_fail up to 0.91, KL
+# 0.78/token, val_cjk 0.84 -> 0.36) and only stopped on ``low_sm``: the
+# reward breaker needs 5 CONSECUTIVE bad steps and the noisy collapse kept
+# resetting it, and nothing looked at KL, language or val.  PolicyGuard adds:
+#
+#   degen_window  >= RL_DEGEN_WINDOW_MIN (5) of the last RL_DEGEN_WINDOW (10)
+#                 steps have parse+gate+policy-render failure >
+#                 RL_DEGEN_BAD_RATE (0.3 since round4; was 0.1, which the
+#                 12-01 smoke tripped on healthy steps) -- a sliding window,
+#                 noise cannot reset it; infra render failures excluded.  On the
+#                 11-30 run this first fires at step 585 and never before
+#   kl_high       kl > RL_STOP_KL_MAX (0.3/token) for RL_STOP_KL_PATIENCE (5)
+#   plan_cjk      training-side plan_cjk_p50 < RL_STOP_PLAN_CJK_MIN (0.6) for
+#                 RL_STOP_CJK_PATIENCE (5) steps
+#   val_regress   val_reward_abs (else val_reward) below the best seen by more
+#                 than RL_STOP_VAL_DROP (1.0) for RL_STOP_VAL_PATIENCE (2)
+#                 consecutive val passes
+#   val_cjk       val_cjk < RL_STOP_VAL_CJK_MIN (0.6) for RL_STOP_VAL_PATIENCE
+#                 consecutive val passes
+#
+# Defaults apply to IMAGE-path rows only (rows carrying ``img_fail_rate``);
+# on plan-RM rows every criterion is off unless its env var is set
+# explicitly, so the plan-ctr line keeps its behaviour.  A threshold <= 0
+# disables a criterion.
+# ---------------------------------------------------------------------------
+POLICY_STOP_PREFIXES = ("reward degenerate", "degen_window", "kl_high",
+                        "plan_cjk", "val_regress", "val_cjk", "gate_fail",
+                        "tis_trust")
+
+
+def stop_kind(reason: Optional[str]) -> str:
+    """``policy`` (weights are suspect: resume must not continue from them)
+    or ``infra`` (utilisation / engine / bookkeeping)."""
+    r = str(reason or "")
+    return "policy" if r.startswith(POLICY_STOP_PREFIXES) else "infra"
+
+
+class PolicyGuard:
+    DEFAULTS = {
+        "RL_DEGEN_WINDOW": 10.0, "RL_DEGEN_WINDOW_MIN": 5.0,
+        # round4: 0.3 (smoke-calibrated: unhealthy max 0.28 on a healthy
+        # 50-step run).  Image rows only -- plan rows need the env set.
+        "RL_DEGEN_BAD_RATE": 0.3, "RL_STOP_KL_MAX": 0.3,
+        "RL_STOP_KL_PATIENCE": 5.0, "RL_STOP_PLAN_CJK_MIN": 0.6,
+        "RL_STOP_CJK_PATIENCE": 5.0, "RL_STOP_VAL_DROP": 1.0,
+        "RL_STOP_VAL_CJK_MIN": 0.6, "RL_STOP_VAL_PATIENCE": 2.0,
+    }
+
+    def __init__(self, env: Optional[Dict[str, str]] = None):
+        e = os.environ if env is None else env
+        self.vals: Dict[str, float] = {}
+        self.explicit: Dict[str, bool] = {}
+        for k, d in self.DEFAULTS.items():
+            raw = e.get(k)
+            try:
+                v = float(raw) if raw not in (None, "") else d
+                self.explicit[k] = raw not in (None, "")
+            except (TypeError, ValueError):
+                v, self.explicit[k] = d, False
+            self.vals[k] = v
+        self.window: List[bool] = []
+        self.kl_streak = 0
+        self.cjk_streak = 0
+        self.val_streak = 0
+        self.val_cjk_streak = 0
+        self.best_val: Optional[float] = None
+
+    from_env = classmethod(lambda cls: cls())
+
+    def _thr(self, k: str, img: bool) -> float:
+        """Image rows: default/explicit value.  Plan rows: explicit only."""
+        return self.vals[k] if (img or self.explicit[k]) else 0.0
+
+    @staticmethod
+    def _f(m: Dict[str, Any], k: str) -> Optional[float]:
+        v = m.get(k)
+        try:
+            v = None if v is None else float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if (v is not None and math.isfinite(v)) else None
+
+    @staticmethod
+    def unhealthy_rate(m: Dict[str, Any]) -> float:
+        def g(k):
+            try:
+                return float(m.get(k) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+        pf, gf, ifr = g("parse_fail_rate"), g("gate_fail_rate"), g("img_fail_rate")
+        if "img_fail_rate_policy" in m:
+            # round4: render failures the POLICY caused only; infra failures
+            # (FLUX/relevance down) go to RunGuard's infra-kind img_infra.
+            return pf + gf + g("img_fail_rate_policy")
+        if "img_partial_n" in m:
+            # 20261201 rows: img_fail_rate is render-only, disjoint from pf/gf
+            return pf + gf + ifr
+        # older rows counted parse failures inside img_fail_rate
+        return max(pf, ifr) + gf
+
+    def update(self, m: Dict[str, Any]) -> Optional[str]:
+        img = "img_fail_rate" in m
+        reason: Optional[str] = None
+
+        w = int(self._thr("RL_DEGEN_WINDOW", img))
+        wmin = int(self._thr("RL_DEGEN_WINDOW_MIN", img))
+        bad_rate = self._thr("RL_DEGEN_BAD_RATE", img)
+        if w > 0 and wmin > 0 and bad_rate > 0:
+            self.window.append(self.unhealthy_rate(m) > bad_rate)
+            self.window = self.window[-w:]
+            nbad = sum(self.window)
+            m["guard_degen_window_bad"] = nbad
+            if nbad >= wmin:
+                reason = reason or f"degen_window {nbad}/{len(self.window)} steps unhealthy>{bad_rate:g}"
+
+        kl_max = self._thr("RL_STOP_KL_MAX", img)
+        kl = self._f(m, "kl")
+        if kl_max > 0 and kl is not None:
+            self.kl_streak = self.kl_streak + 1 if kl > kl_max else 0
+            if self.kl_streak:
+                m["guard_kl_streak"] = self.kl_streak
+            if self.kl_streak >= max(1, int(self.vals["RL_STOP_KL_PATIENCE"])):
+                reason = reason or f"kl_high x{self.kl_streak} (kl={kl:.3f}>{kl_max:g})"
+
+        cjk_min = self._thr("RL_STOP_PLAN_CJK_MIN", img)
+        cjk = self._f(m, "plan_cjk_p50")
+        if cjk_min > 0 and cjk is not None:
+            self.cjk_streak = self.cjk_streak + 1 if cjk < cjk_min else 0
+            if self.cjk_streak:
+                m["guard_plan_cjk_streak"] = self.cjk_streak
+            if self.cjk_streak >= max(1, int(self.vals["RL_STOP_CJK_PATIENCE"])):
+                reason = reason or f"plan_cjk x{self.cjk_streak} (p50={cjk:.3f}<{cjk_min:g})"
+
+        vpat = max(1, int(self.vals["RL_STOP_VAL_PATIENCE"]))
+        vkey = "val_reward_abs" if m.get("val_reward_abs") is not None else "val_reward"
+        vv = self._f(m, vkey)
+        drop = self._thr("RL_STOP_VAL_DROP", img)
+        if drop > 0 and vv is not None:
+            if self.best_val is None or vv > self.best_val:
+                self.best_val = vv
+            self.val_streak = (self.val_streak + 1
+                               if vv < self.best_val - drop else 0)
+            m["guard_val_best"] = round(self.best_val, 4)
+            if self.val_streak >= vpat:
+                reason = reason or (f"val_regress x{self.val_streak} ({vkey}="
+                                    f"{vv:.3f} < best {self.best_val:.3f}-{drop:g})")
+        vcjk_min = self._thr("RL_STOP_VAL_CJK_MIN", img)
+        vcjk = self._f(m, "val_cjk")
+        if vcjk_min > 0 and vcjk is not None:
+            self.val_cjk_streak = self.val_cjk_streak + 1 if vcjk < vcjk_min else 0
+            if self.val_cjk_streak >= vpat:
+                reason = reason or f"val_cjk x{self.val_cjk_streak} ({vcjk:.3f}<{vcjk_min:g})"
         return reason
 
 
@@ -682,6 +1000,283 @@ def _record_bad_cases(bad, args) -> None:
         log(f"[rl.guard] blacklisted {len(bad)} poison case(s) -> {path}")
     except OSError as e:  # noqa: BLE001 - never let bookkeeping kill training
         log(f"[rl.guard] could not append bad cases: {e}")
+
+
+def _auto_flag(name: str, auto_value: bool) -> bool:
+    raw = str(os.environ.get(name, "auto")).strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return bool(auto_value)
+
+
+def _read_best(rank_dir: str) -> Optional[float]:
+    try:
+        with open(os.path.join(rank_dir, "adapter_best", "BEST.json"),
+                  encoding="utf-8") as f:
+            return float(json.load(f)["score"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_best(policy, trainer, rank_dir: str, step: int, score: float,
+               metric: str, save_state: bool) -> str:
+    """Write ``adapter_best`` atomically (tmp dir + rename) with BEST.json."""
+    final = os.path.join(rank_dir, "adapter_best")
+    tmp = final + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    policy.save_adapter(tmp)
+    if save_state and hasattr(trainer, "save_train_state"):
+        trainer.save_train_state(tmp, step)
+    with open(os.path.join(tmp, "BEST.json"), "w", encoding="utf-8") as f:
+        json.dump({"step": int(step), "score": float(score), "metric": metric,
+                   "time": time.time()}, f)
+    old = final + ".old"
+    shutil.rmtree(old, ignore_errors=True)
+    if os.path.isdir(final):
+        os.replace(final, old)
+    os.replace(tmp, final)
+    shutil.rmtree(old, ignore_errors=True)
+    log(f"[rl.ckpt] adapter_best <- step {step} ({metric}={score:.4f})")
+    return final
+
+
+def _abandon_adapters_after(rank_dir: str, best_step: int, ts: str
+                            ) -> List[str]:
+    """Move ``adapter_stepNNN`` with NNN > best_step into abandoned_<ts>/."""
+    moved: List[str] = []
+    try:
+        names = os.listdir(rank_dir)
+    except OSError:
+        return moved
+    dest = os.path.join(rank_dir, f"abandoned_{ts}")
+    for name in sorted(names):
+        if not name.startswith("adapter_step"):
+            continue
+        tail = name[len("adapter_step"):]
+        if not tail.isdigit() or int(tail) <= best_step:
+            continue
+        os.makedirs(dest, exist_ok=True)
+        try:
+            os.replace(os.path.join(rank_dir, name), os.path.join(dest, name))
+            moved.append(name)
+        except OSError as e:
+            log(f"[rl.resume] could not move {name}: {e!r}")
+    return moved
+
+
+def _write_settings(rank_dir: str, args, trainer, **extra: Any) -> None:
+    """round4: ``settings.json`` with the EFFECTIVE knobs of this launch.
+
+    The LR actually used (after any entry-level override) and where it came
+    from (``RL_LR_SOURCE``, exported by entry_grpo_debug.sh), the resolved
+    LR schedule, KL, clip and guard thresholds.  One file per launch segment
+    (``settings.json`` is overwritten; ``settings_history.jsonl`` appends).
+    """
+    e = os.environ
+    rows = {k: e.get(k) for k in (
+        "RL_LR_WARMUP_STEPS", "RL_LR_DECAY", "RL_LR_DECAY_STEPS",
+        "RL_LR_DECAY_STEPS_FORCE", "RL_LR_MIN_RATIO", "RL_KL_TARGET", "RL_BEHAVIOR_CLIP",
+        "RL_BEHAVIOR_CLIP_EPS", "RL_DUAL_CLIP_C", "RL_VAL_EVERY",
+        "RL_RESET_BEST", "RL_RESUME_ON_DEGENERATE", "RL_FINAL_VAL")}
+    img = bool(extra.pop("img_line", False))
+    rg = RunGuard.from_env()
+    pg = PolicyGuard.from_env()
+    payload: Dict[str, Any] = {
+        "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "pid": os.getpid(),
+        "reward_path": "image" if img else "plan_rm",
+        "lr": float(getattr(trainer, "lr", getattr(args, "lr", 0.0)) or 0.0),
+        "lr_arg": getattr(args, "lr", None),
+        "lr_source": e.get("RL_LR_SOURCE") or "args",
+        "lr_override_file": e.get("RL_LR_OVERRIDE_FILE_USED") or None,
+        "lr_at_start": (grpo_mod.lr_at(int(extra.get("start_step") or 0),
+                                       float(getattr(trainer, "lr", 0.0) or 0.0),
+                                       int(extra.get("lr_decay_steps") or 0))
+                        if hasattr(grpo_mod, "lr_at") else None),
+        "kl_coef": float(getattr(trainer, "kl_coef", 0.0) or 0.0),
+        "ref_kl": int(bool(getattr(trainer, "ref_kl", False))),
+        "eps": getattr(args, "eps", None),
+        "group_size": getattr(args, "group_size", None),
+        "cases_per_step": getattr(args, "cases_per_step", None),
+        "resume_from": getattr(args, "resume_from", None),
+        "env": rows,
+        "guard_img_defaults": {
+            "RL_DEGEN_BAD_RATE": pg._thr("RL_DEGEN_BAD_RATE", True),
+            "behavior_clip_max": rg.thr("behavior_clip_max", True),
+            "behavior_ratio_p99_max": rg.thr("behavior_ratio_p99_max", True),
+            "mismatch_p95_max": rg.thr("mismatch_p95_max", True),
+            "tis_clip_max": rg.thr("tis_clip_max", True),
+            "img_infra_max": rg.img_infra_max,
+        },
+    }
+    payload.update({k: v for k, v in extra.items() if k != "guard"})
+    try:
+        with open(os.path.join(rank_dir, "settings.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1, default=str)
+        with open(os.path.join(rank_dir, "settings_history.jsonl"), "a",
+                  encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+    except OSError as ex:  # noqa: BLE001 - bookkeeping only
+        log(f"[rl.settings] could not write settings.json: {ex!r}")
+    log(f"[rl.settings] lr={payload['lr']} source={payload['lr_source']} "
+        f"decay={rows.get('RL_LR_DECAY')} horizon={extra.get('lr_decay_steps')} "
+        f"max_steps={extra.get('max_steps')}")
+
+
+def _materialize_best_as_step(rank_dir: str, best_step: int) -> Optional[str]:
+    """round4 P1-E: copy ``adapter_best`` to ``adapter_step{best_step:03d}``.
+
+    After a fallback the best step's own adapter has usually been pruned long
+    ago, so until the resumed run writes its first new checkpoint there is no
+    ``adapter_step*`` at all: a restart in that window made the entry log
+    "PHASE_RESUME none" and restart from step 0 on base weights (and, being a
+    fresh run, overwrite adapter_best at step 0).  With the copy in place the
+    entry / find_resume_point pick it like any other checkpoint
+    (start_step = best_step + 1, weights + train_state from best).
+    Written via tmp dir + rename; an existing complete dir is kept.
+    """
+    src = os.path.join(rank_dir, "adapter_best")
+    dst = os.path.join(rank_dir, f"adapter_step{int(best_step):03d}")
+    if best_step < 0 or not os.path.isdir(src):
+        return None
+    if os.path.isfile(os.path.join(dst, "adapter_config.json")) and not \
+            os.path.exists(os.path.join(dst, "DEGENERATE_STOP")):
+        return dst
+    tmp = dst + ".tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        shutil.copytree(src, tmp)
+        for junk in ("DEGENERATE_STOP",):
+            try:
+                os.remove(os.path.join(tmp, junk))
+            except OSError:
+                pass
+        shutil.rmtree(dst, ignore_errors=True)
+        os.replace(tmp, dst)
+    except OSError as e:
+        log(f"[rl.resume] could not materialize adapter_best -> {dst}: {e!r}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    log(f"[rl.resume] adapter_best copied to {dst} (restart-safe resume point)")
+    return dst
+
+
+def _initial_best(rank_dir: str, resumed: bool) -> Optional[float]:
+    """round4 P1-E: the score a run's adapter_best must beat.
+
+    A resumed run inherits BEST.json (as before).  A fresh run ALSO keeps an
+    existing BEST.json by default, so a restart that (for whatever reason)
+    begins at step 0 can never replace a good best with step-0 weights;
+    ``RL_RESET_BEST=1`` lets a deliberate fresh run in a reused dir start a new
+    best from scratch (the round3 P2-11 use case).
+    """
+    disk = _read_best(rank_dir)
+    if resumed:
+        return disk
+    if disk is None:
+        return None
+    if str(os.environ.get("RL_RESET_BEST", "0")).strip().lower() in (
+            "1", "true", "yes", "on"):
+        log(f"[rl.ckpt] RL_RESET_BEST=1: ignoring existing adapter_best "
+            f"score={disk:.4f} in {rank_dir}")
+        return None
+    log(f"[rl.ckpt] WARNING fresh run found adapter_best score={disk:.4f} in "
+        f"{rank_dir}: it is only replaced by a better val (RL_RESET_BEST=1 to "
+        f"start a new best)")
+    return disk
+
+
+def _save_step_adapter(policy, trainer, adir: str, step: int,
+                       save_state: bool) -> None:
+    """round3 P1-B: an existing ``adapter_stepNNN`` (e.g. left by an abandoned
+    trajectory) is removed first, so a stale DEGENERATE_STOP / train_state.pt
+    can never leak into the new checkpoint.  A torn save is still caught by
+    the entry's completeness check (config + weights)."""
+    if os.path.isdir(adir):
+        shutil.rmtree(adir, ignore_errors=True)
+    policy.save_adapter(adir)
+    if save_state and hasattr(trainer, "save_train_state") and os.path.isdir(adir):
+        trainer.save_train_state(adir, step)
+
+
+def _read_marker(path: str) -> Optional[Dict[str, Any]]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.loads(f.read().strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def guard_resume(args, out_dir: str, rank_dir: str) -> None:
+    """20261201 review P0-3: never silently resume from collapsed weights.
+
+    If the run carries a policy-kind ``DEGENERATE_STOP`` (run/rank dir) or the
+    chosen adapter itself is marked, ``RL_RESUME_ON_DEGENERATE`` decides:
+      best   (image-path default) resume from ``adapter_best`` (case cursor
+             = its step + 1) and archive the marker; refuse if no best
+      refuse SystemExit
+      allow  (plan-RM default -- unchanged behaviour) resume as requested
+    """
+    src = getattr(args, "resume_from", None)
+    if not src:
+        return
+    marks = []
+    for d in dict.fromkeys([rank_dir, out_dir, src]):
+        mk = _read_marker(os.path.join(d, "DEGENERATE_STOP"))
+        if mk is not None:
+            kind = mk.get("kind") or stop_kind(mk.get("reason"))
+            if kind == "policy":
+                marks.append((d, mk))
+    if not marks:
+        return
+    default = "allow" if getattr(args, "reward_mode", "") == "plan_rm" else "best"
+    mode = str(os.environ.get("RL_RESUME_ON_DEGENERATE", default)).strip().lower()
+    why = "; ".join(f"{d}: {mk.get('reason')}" for d, mk in marks)
+    if mode == "allow":
+        log(f"[rl.resume] WARNING resuming from {src} despite DEGENERATE_STOP "
+            f"({why}) -- RL_RESUME_ON_DEGENERATE=allow")
+        return
+    best = os.path.join(rank_dir, "adapter_best")
+    if mode == "best" and os.path.isfile(os.path.join(best, "BEST.json")) \
+            and os.path.abspath(src) != os.path.abspath(best):
+        with open(os.path.join(best, "BEST.json"), encoding="utf-8") as f:
+            b = json.load(f)
+        args.resume_from = best
+        args.start_step = int(b.get("step", -1)) + 1
+        ts = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+        # round3 P1-B: the collapsed trajectory's adapters (step > best) are
+        # moved out of the way, otherwise (a) _prune_step_adapters keeps the
+        # numerically-newest -- the OLD 640/650 -- and deletes every new
+        # checkpoint the resumed run writes, and (b) RESUME/find_resume_point
+        # would pick the marked 650 again after the next restart.
+        moved = _abandon_adapters_after(rank_dir, int(b.get("step", -1)), ts)
+        if moved:
+            log(f"[rl.resume] moved {len(moved)} post-best adapter(s) to "
+                f"{os.path.join(rank_dir, 'abandoned_' + ts)}: {moved}")
+        # round4 P1-E: give the entry a resume point before the first new
+        # checkpoint exists (best's own adapter_stepNNN is usually pruned).
+        _materialize_best_as_step(rank_dir, int(b.get("step", -1)))
+        for d, _mk in marks:
+            if d == src:
+                continue  # the collapsed adapter keeps its marker
+            try:
+                os.replace(os.path.join(d, "DEGENERATE_STOP"),
+                           os.path.join(d, f"DEGENERATE_STOP.resolved_{ts}"))
+            except OSError:
+                pass
+        log(f"[rl.resume] DEGENERATE_STOP ({why}): falling back to "
+            f"adapter_best step={b.get('step')} {b.get('metric')}="
+            f"{b.get('score')} -> start_step={args.start_step}")
+        return
+    if mode == "best" and os.path.abspath(src) == os.path.abspath(best):
+        return
+    raise SystemExit(
+        f"[rl.resume] refusing to resume from {src}: run stopped on a policy "
+        f"collapse ({why}) and no adapter_best is available "
+        f"(RL_RESUME_ON_DEGENERATE={mode}; set =allow to override)")
 
 
 def _prune_step_adapters(rank_dir: str, keep: int = 2) -> None:
@@ -779,7 +1374,52 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
     _klc = float(getattr(trainer, "kl_coef", args.kl_coef) or 0.0)
     log(f"[rl.kl] kl_coef={_klc} ref_kl={int(bool(getattr(trainer, 'ref_kl', False)))} "
         f"(F1: KL anchor {'ON' if _klc else 'OFF'})")
+    # 20261201 review P0-3: checkpoint policy.  ``auto`` = on for the image
+    # path, off for plan-RM (plan-ctr keeps its exact behaviour).
+    img_line = (rollout is not None
+                and getattr(rollout, "plan_rm", None) is None)
+    save_state = _auto_flag("RL_SAVE_TRAIN_STATE", img_line)
+    save_best = _auto_flag("RL_SAVE_BEST", img_line)
+    final_val = _auto_flag("RL_FINAL_VAL", img_line)
+    try:
+        keep_last = max(1, int(os.environ.get("RL_KEEP_LAST", "2") or 2))
+    except ValueError:
+        keep_last = 2
+    # round3 (review P2-11): only a RESUMED run inherits the previous best;
+    # a fresh run in a reused dir must not be blocked by an old score.
+    # round4 P1-E: a fresh run keeps an existing BEST.json unless
+    # RL_RESET_BEST=1 (a restart that fell back to step 0 must not overwrite
+    # a good adapter_best with step-0 weights).
+    best_val = _initial_best(rank_dir, bool(getattr(args, "resume_from", None)))
+    if (getattr(args, "resume_from", None)
+            and str(os.environ.get("RL_RESUME_TRAIN_STATE", "1")).strip()
+            not in ("0", "false", "no", "off")
+            and hasattr(trainer, "load_train_state")):
+        ts = os.path.join(args.resume_from, "train_state.pt")
+        if os.path.isfile(ts):
+            st = trainer.load_train_state(ts)
+            _klc = float(getattr(trainer, "kl_coef", _klc) or 0.0)
+            log(f"[rl.resume] TRAIN_STATE restored from {ts} "
+                f"(step={st.get('step')} kl_coef={_klc})")
+        else:
+            log(f"[rl.resume] no train_state.pt in {args.resume_from}: fresh "
+                f"AdamW moments / RNG (adapter weights only)")
+    pguard = PolicyGuard.from_env()
     import val_eval as _val_mod
+    # round4: the LR horizon follows the real number of steps (grpo
+    # lr_decay_horizon); an explicit RL_LR_DECAY_STEPS that disagrees is
+    # ignored (unless RL_LR_DECAY_STEPS_FORCE=1) and logged.
+    lr_decay_steps = grpo_mod.lr_decay_horizon(max_steps)
+    _decay_raw = str(os.environ.get("RL_LR_DECAY_STEPS", "") or "").strip()
+    try:
+        _decay_set = int(float(_decay_raw)) if _decay_raw else 0
+    except ValueError:
+        _decay_set = 0
+    if (str(os.environ.get("RL_LR_DECAY", "none")).strip().lower()
+            in ("linear", "cosine") and _decay_set and _decay_set != max_steps):
+        log(f"[rl.lr] WARNING RL_LR_DECAY_STEPS={_decay_set} != max_steps="
+            f"{max_steps}: using horizon={lr_decay_steps} "
+            f"(RL_LR_DECAY_STEPS_FORCE=1 to honour the explicit value)")
     val_file = os.environ.get("RL_VAL_CASES_FILE", "").strip()
     # R3: the cadence default follows the reward path -- 100 on the image path
     # (an 8-GPU run must not spend a third of its wall clock on val), 20 on the
@@ -789,11 +1429,17 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
     val_cases = _val_mod.load_val_cases(val_file, rank=rank, num_nodes=num_nodes)
     if val_cases:
         log(f"[rl.val] enabled: {len(val_cases)} val cases on rank={rank}, "
-            f"every={val_every} steps, G={val_group_size}")
+            f"every={val_every} steps"
+            f"{f' + final step {max_steps - 1}' if final_val else ''}, "
+            f"G={val_group_size}")
     else:
         log(f"[rl.val] DISABLED (RL_VAL_CASES_FILE={val_file!r} -> 0 cases)")
     history: List[Dict[str, Any]] = []
     metrics_path = os.path.join(rank_dir, "step_metrics.jsonl")
+    _write_settings(rank_dir, args, trainer, max_steps=max_steps,
+                    start_step=start_step, lr_decay_steps=lr_decay_steps,
+                    val_every=val_every, val_n=len(val_cases or []),
+                    img_line=img_line, best_val=best_val, guard=None)
     # P0-3: step_metrics.jsonl is append-only, so a re-submit into the same
     # run dir would splice a second step=0.. segment onto the first and read as
     # a regression.  Every row carries a run_id that changes per process
@@ -821,6 +1467,7 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
             f"stopping with rc={rc}")
         _write_stop_marker([out_dir, rank_dir], {
             "step": step, "rank": rank, "reason": reason, "rc": rc,
+            "kind": stop_kind(reason),
             "mean_reward": m.get("mean_reward"),
             "parse_fail_rate": m.get("parse_fail_rate"),
             "sm_mean_all_gpus": m.get("sm_mean_all_gpus"),
@@ -849,6 +1496,10 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
         if step + 1 >= max_steps:
             next_chunk = []
         _seed = None if args.seed is None else args.seed + 1000 * step
+        # 20261201 review P0-2: optional warmup/decay (constant by default).
+        _lr_now = (trainer.set_step_lr(step, max_steps)
+                   if hasattr(trainer, "set_step_lr") else args.lr)
+        _klc = float(getattr(trainer, "kl_coef", _klc) or 0.0)
         m = sched_mod.run_step(
             trainer, chunk, step, args.group_size, args.imgs_per_plan,
             temperature=args.temperature, top_p=args.top_p,
@@ -883,8 +1534,14 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
         m["lora_norm_before"] = round(norm_before, 9)
         m["lora_norm_after"] = round(norm_after, 9)
         m["lora_norm_delta"] = round(norm_after - norm_before, 9)
-        m["lr"] = args.lr
+        m["lr"] = _lr_now
         m["kl_coef"] = _klc
+        # 20261201 review P0-2: adaptive KL (RL_KL_TARGET>0; off by default).
+        if hasattr(trainer, "kl_coef"):
+            _kln = grpo_mod.adapt_kl_coef(_klc, m.get("kl"))
+            if _kln != _klc:
+                trainer.kl_coef = _kln
+                m["kl_coef_next"] = _kln
         m["ref_kl"] = int(bool(getattr(trainer, "ref_kl", False)))
         # F6: every silent degradation is a field, every step.
         m.update(backend_info)
@@ -906,14 +1563,34 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
             m["n_cases"] = int(getattr(args, "n_cases_all", total) or total)
             m["resumed_from"] = getattr(args, "resume_from", None)
             m["start_step"] = start_step
-        if val_cases and _val_mod.should_eval(step, val_every):
+        # round4: the last step always gets a val (and a checkpoint below),
+        # whatever RL_VAL_EVERY is, so every run ends on a measured model.
+        # RL_FINAL_VAL=auto: image line on, plan-RM off (unchanged).
+        is_last = final_val and step == max_steps - 1
+        if val_cases and (_val_mod.should_eval(step, val_every)
+                          or (is_last and val_every > 0)):
             vm = _val_mod.eval_val_shard(
                 policy, rollout, val_cases, step=step,
                 group_size=val_group_size, temperature=args.temperature,
                 top_p=args.top_p, seed=args.seed,
                 kl_coef=args.kl_coef, ref_kl=bool(getattr(trainer, "ref_kl", False)),
-                imgs_per_plan=args.imgs_per_plan)
+                imgs_per_plan=args.imgs_per_plan,
+                out_dir=rank_dir)
             m.update(vm)
+            # 20261201 review P0-3: keep the best adapter by val_reward_abs
+            # (checkpoint-comparable), else val_reward.
+            _vs = vm.get("val_reward_abs")
+            if _vs is None:
+                _vs = vm.get("val_reward")
+            if save_best and _vs is not None and (
+                    best_val is None or float(_vs) > best_val):
+                best_val = float(_vs)
+                _save_best(policy, trainer, rank_dir, step, best_val,
+                           "val_reward_abs" if vm.get("val_reward_abs")
+                           is not None else "val_reward", save_state)
+                m["best_saved"] = 1
+            if best_val is not None:
+                m["val_best"] = round(best_val, 4)
             print(f"[rl.val] step={step} rank={rank} n={vm.get('val_cases')} "
                   f"val_reward={vm.get('val_reward')} val_score={vm.get('val_score')} "
                   f"val_pf={vm.get('val_parse_fail')} val_cjk={vm.get('val_cjk')} "
@@ -942,7 +1619,13 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
             stop_reason = (f"reward degenerate x{degenerate} (every plan on the "
                            f"{floor:g} floor / zero advantage)")
         util_reason = guard.update(m)       # F5 (+M6 gate, F2 fedavg skips)
-        stop_reason = stop_reason or util_reason
+        policy_reason = pguard.update(m)    # 20261201 review P0-3
+        # round5 (round4_review P1-F): an infra-kind img_infra stop wins over
+        # the policy-kind breakers fired on the same step, so a FLUX outage
+        # never triggers the resume fallback to adapter_best.
+        if util_reason and util_reason.startswith("img_infra"):
+            stop_reason = util_reason
+        stop_reason = stop_reason or util_reason or policy_reason
 
         # ---- checkpoint (C2) -------------------------------------------------
         t_ck = time.time()
@@ -952,14 +1635,21 @@ def run_multinode(policy, rollout, cases: List[Dict[str, Any]], out_dir: str,
         # one carried the "step+1" name, so resume-by-step never matched.
         if (int(args.save_every) > 0
                 and (step % int(args.save_every) == 0 or step == 0
-                     or stop_reason is not None)):
-            policy.save_adapter(
-                os.path.join(rank_dir, f"adapter_step{step:03d}"))
+                     or is_last or stop_reason is not None)):
+            _adir = os.path.join(rank_dir, f"adapter_step{step:03d}")
+            _save_step_adapter(policy, trainer, _adir, step, save_state)
             saved = True
+            if stop_reason is not None:
+                # 20261201 review P0-3: the checkpoint written AT a guard
+                # stop carries the reason, so nobody resumes/evaluates it as
+                # a healthy model by accident.
+                _write_stop_marker([_adir], {
+                    "step": step, "reason": stop_reason,
+                    "kind": stop_kind(stop_reason), "time": time.time()})
         m["ckpt_seconds"] = round(time.time() - t_ck, 2)
         t_pr = time.time()
         if saved:
-            _prune_step_adapters(rank_dir, keep=2)
+            _prune_step_adapters(rank_dir, keep=keep_last)
         if step >= 2:
             shutil.rmtree(os.path.join(args.rollout_root,
                                        f"step_{step - 2:03d}"),
@@ -1466,7 +2156,11 @@ def main() -> int:
     ap.add_argument("--max-new-tokens", type=int, default=1024)
     ap.add_argument("--lora-r", type=int, default=16)
     ap.add_argument("--lora-alpha", type=int, default=32)
-    ap.add_argument("--lora-dropout", type=float, default=0.05)
+    ap.add_argument("--lora-dropout", type=float,
+                    default=float(os.environ.get("LORA_DROPOUT", "0.0")),
+                    help="P1-3: 0 by default so the vLLM/HF old-vs-new logprob "
+                         "ratio is not polluted by adapter dropout; "
+                         "LORA_DROPOUT=0.05 restores the old value")
     ap.add_argument("--train-vision", action="store_true")
     ap.add_argument("--lr", type=float, default=1e-6)
     ap.add_argument("--eps", type=float, default=0.2)
@@ -1530,9 +2224,20 @@ def main() -> int:
     ap.add_argument("--policy-batch", type=int,
                     default=int(os.environ.get("POLICY_BATCH", "0")),
                     help="plans per generate call; 0=all G, 1=legacy serial loop")
+    # B1 Fix #1: default the case batch to the number of cases a step
+    # actually consumes (CASES_PER_STEP) so a step's plans are fanned to FLUX
+    # in one wave; the old fixed 2 left cases queued behind the pool when
+    # CASES_PER_STEP > 2.  CASE_BATCH (env or flag) still wins so the old
+    # behaviour is one variable away.
+    _cps_default = int(os.environ.get("CASES_PER_STEP", "0") or 0)
+    _cb_env = os.environ.get("CASE_BATCH")
+    _cb_default = (int(_cb_env) if _cb_env not in (None, "")
+                   else (_cps_default if _cps_default > 0 else 2))
     ap.add_argument("--case-batch", type=int,
-                    default=int(os.environ.get("CASE_BATCH", "2")),
-                    help="cases sampled before fanning all their plans to FLUX")
+                    default=_cb_default,
+                    help="cases sampled before fanning all their plans to FLUX "
+                         "(default: CASES_PER_STEP when set, else 2; "
+                         "CASE_BATCH overrides)")
     ap.add_argument("--policy-logprob-batch", type=int, choices=[0, 1],
                     default=int(os.environ.get("POLICY_LOGPROB_BATCH", "1")),
                     help="1: score all G completions in one padded forward")
@@ -1644,6 +2349,23 @@ def main() -> int:
     # reads ASYNC_ROLLOUT from the environment; keep the flag authoritative so
     # --async-rollout 0 can turn a preset env var back off.
     os.environ["ASYNC_ROLLOUT"] = "1" if int(args.async_rollout) else "0"
+    # round3 P1-C/D: which reward line this process trains; line-gated
+    # defaults (VLLM_STRICT=auto) read it.
+    os.environ["RL_REWARD_PATH"] = ("plan_rm" if args.reward_mode == "plan_rm"
+                                    else "image")
+
+    # 20261201 review P0-2: old_lp is recomputed in eval() (no dropout) while
+    # new_lp runs in train(); with LoRA dropout > 0 the PPO ratio becomes pure
+    # dropout noise and TIS/clip act on it.  RL forbids dropout unless the
+    # owner explicitly opts in.
+    if (args.mode == "train" and float(args.lora_dropout or 0.0) > 0.0
+            and str(os.environ.get("RL_ALLOW_LORA_DROPOUT", "0")).strip().lower()
+            not in ("1", "true", "yes", "on")):
+        raise SystemExit(
+            f"--lora-dropout={args.lora_dropout} > 0 is not allowed in RL "
+            "train mode (old_lp is computed without dropout, new_lp with it, "
+            "so ratio/TIS would measure dropout noise); use 0.0 or set "
+            "RL_ALLOW_LORA_DROPOUT=1 to override")
 
     if not args.cases:
         resolved = default_cases_path()
@@ -1655,6 +2377,7 @@ def main() -> int:
         args.cases = resolved
         log(f"[rl.cases] --cases not set; using {resolved}")
 
+    check_ctr_backend_for_reward_mode(args.reward_mode)
     if args.reward_mode == "plan_rm":
         # The plan RM consumes text only: never stage, load or probe FLUX.
         args.no_flux = True
@@ -1703,6 +2426,8 @@ def main() -> int:
     elif args.mode == "train":
         log("[rl.resume] NO_RESUME (auto-resume off; a restart begins at "
             "step 0 / case 0)")
+    if args.mode == "train":
+        guard_resume(args, out_dir, rank_dir)
     requested_backend = args.rollout_backend
     hf_fallback_reason = ""
 
@@ -1801,6 +2526,10 @@ def main() -> int:
             print_memory("after policy")
             if args.resume_from:
                 load_resume_adapter(policy, args.resume_from)
+            elif args.mode == "train" and args.num_nodes > 1:
+                # P1-4: ranks must start from byte-identical LoRA weights.
+                mn_mod.log_adapter_fingerprint(
+                    policy, out_dir, rank, args.num_nodes)
 
         if need_policy and args.rollout_backend == "vllm":
             usable_py, why = mn_mod.vllm_usable(args.vllm_venv)
@@ -2045,6 +2774,27 @@ def main() -> int:
                           f"ckpt={os.path.relpath(scorer.ckpt, REPO_ROOT)} "
                           f"device={scorer.device} "
                           f"warmup={warm}s", flush=True)
+                else:
+                    # 20261201: image path -- prove the relevance gate can
+                    # judge BEFORE step 0 (raises in the default fail mode).
+                    probe = sched_mod.relevance_readiness_probe()
+                    bi = getattr(args, "backend_info", None)
+                    if isinstance(bi, dict):
+                        bi["rel_gate_probe_active"] = probe.get(
+                            "rel_gate_active")
+                        bi["rel_gate_on_error"] = probe.get(
+                            "rel_gate_on_error")
+                    # 20261202: same for the CTR scorer (big2 default or
+                    # SCORE_CTR_BACKEND=v3 bundle + OCR): a missing bundle /
+                    # bad backend value must stop the run before step 0,
+                    # not after `patience` steps of -25 infra rewards.
+                    cprobe = score_carousel.ctr_readiness_probe(
+                        device=args.ctr_device)
+                    if isinstance(bi, dict):
+                        bi["ctr_backend"] = cprobe.get("ctr_backend")
+                        bi["ctr_model"] = cprobe.get("ctr_model")
+                        bi["ctr_probe_seconds"] = cprobe.get(
+                            "ctr_probe_seconds")
                 log(f"train: persist_images={'on' if persist_on else 'off'} "
                     f"(multi-node runs keep images on node-local disk)")
                 # Padding must not survive into the measured window.

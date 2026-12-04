@@ -7,7 +7,7 @@ export PYTHONUNBUFFERED=1
 
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 C=$M/code/reward/relevance
-BASE=$M/data/carousel_reward/20261001_20261030_feed
+BASE=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed
 RUN_ID=$(date -u +%Y%m%d_%H%M%S)
 RD=$M/outputs/${RUN_ID}_relevance_clip_fusion
 OUT=$RD/runs

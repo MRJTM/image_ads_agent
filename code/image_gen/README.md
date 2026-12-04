@@ -96,10 +96,10 @@ Step 4  用 Qwen3-VL 预估，对比 Qwen3-VL 与 DeepSeek 的 badcase 打分效
 
 ### 1.2 数据与输入输出契约
 
-数据根目录（仓库内软链 `data/`）：
+数据根目录（仓库内软链 `tmp/benchmark/`）：
 
 ```
-data/carousel_reward/20261001_20261030_feed/
+tmp/benchmark/carousel_reward/20261001_20261030_feed/
 ├── carousel_info/carousels.json          # 27,394 个 carousel：title、image_urls、external_url、类目、国家
 ├── carousel_query/
 │   ├── carousel_query_gen_res.json       # 验证集 1,000 个 carousel，每个 4 档 × 5 条 query
@@ -726,9 +726,9 @@ bf16: 2 bytes/param；FP8: 1 byte；INT4: 0.5 byte
 - GenEval / DPG-Bench / OneIG-Bench：见各模型技术报告
 
 ### 本仓库相关
-- 数据说明：`data/carousel_reward/20261001_20261030_feed/README.md`
-- Query 生成：`data/carousel_reward/20261001_20261030_feed/carousel_query/README.md`
-- URL 解析：`data/carousel_reward/20261001_20261030_feed/url_parse/README.md`
+- 数据说明：`tmp/benchmark/carousel_reward/20261001_20261030_feed/README.md`
+- Query 生成：`tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/README.md`
+- URL 解析：`tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/README.md`
 - Badcase 定义：飞书文档 11 月 5 日小节「badcase reward 模型方案」
 - ToAPIs 图像生成调用方式：本机 `image-gen` skill（`POST /v1/images/generations` + 轮询）
 
@@ -785,7 +785,7 @@ vidu-image
 | `code/image_gen/scripts/entry_imagegen_infer.sh` | arnold/merlin 1×H100 推理入口（心跳、keepalive、diag-first） |
 | `code/image_gen/mlx_config.yaml` | `mlx job submitv2` 任务配置 |
 
-数据与产物：`data/carousel_reward/20261001_20261030_feed/image_gen_baseline/`（`cases.json` + `images/` + `outputs/`，详见该目录 README）。
+数据与产物：`tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/`（`cases.json` + `images/` + `outputs/`，详见该目录 README）。
 可视化：`webs/data-vis` → Dataset → 「单图生成对比」子页。
 
 ## 附录 D：下一步 TODO

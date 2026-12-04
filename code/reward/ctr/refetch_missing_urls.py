@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(REPO_ROOT, "data_process"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "code/data_process"))
 DEFAULT_OUT = os.path.join(REPO_ROOT, "tmp/cache/data/aweme_urls.json")
 DEFAULT_EMB = os.path.join(REPO_ROOT, "tmp/cache/data/vision_emb_l14.npz")
 

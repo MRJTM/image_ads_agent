@@ -4,7 +4,7 @@
 
 接口:
   GET /            可视化页面(static/index.html)
-  GET /api/data    合并 data/carousel_reward 下全部 csv,返回 {rows: [...]}
+  GET /api/data    合并 tmp/benchmark/carousel_reward 下全部 csv,返回 {rows: [...]}
   GET /img?u=<url> 图片代理:服务端下载签名 CDN 图并落盘缓存,
                    供无法直连 tiktokcdn 的办公网浏览器使用
   GET /landing_shot?u=<url> 落地页截图(由 shoot_landings.py 预生成)
@@ -33,22 +33,22 @@ import requests
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DATA_DIR = os.path.join(REPO_ROOT, "data", "carousel_reward")
+DATA_DIR = os.path.join(REPO_ROOT, "tmp", "benchmark", "carousel_reward")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tmp", "web_cache", "img_cache")
 # 落地页截图缓存,由 shoot_landings.py 预生成
 LANDING_CACHE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tmp", "web_cache", "landing_cache")
-# URL 解析产物(data_process/parse_landing_pages.py)
-URL_PARSE_JSON = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/url_parse/url_parse_res.json")
-URL_PARSE_CACHE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/url_parse/url_parse_cache")
-CAROUSELS_JSON = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json")
+# URL 解析产物(code/data_process/parse_landing_pages.py)
+URL_PARSE_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/url_parse_res.json")
+URL_PARSE_CACHE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/url_parse_cache")
+CAROUSELS_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json")
 # 由 build_url_carousels.py 预生成的 url -> carousel 映射(覆盖 carousels.json 漏掉的 URL)
 URL_CAROUSELS_JSON = os.path.join(os.path.dirname(CACHE_DIR), "url_carousels.json")
 PAGE_IMG_CACHE = os.path.join(os.path.dirname(CACHE_DIR), "url_parse_img")
 MAX_PAGE_IMG_BYTES = 20 * 1024 * 1024
 
 # 单图生成对比：100 个 URL 的生成 case + 各模型输出
-IMAGE_GEN_BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+IMAGE_GEN_BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
 GEN_CASES_JSON = os.path.join(IMAGE_GEN_BASE, "cases.json")
 GEN_OUTPUTS = os.path.join(IMAGE_GEN_BASE, "outputs")
 GEN_IMAGES = os.path.join(IMAGE_GEN_BASE, "images")
@@ -106,7 +106,7 @@ app = Flask(__name__, static_folder=None)
 
 
 EXPERIMENTS_DIR = os.path.join(REPO_ROOT, "outputs")
-PAIRS_CSV = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")
+PAIRS_CSV = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")
 AWEME_URLS = os.path.join(REPO_ROOT, "tmp", "cache", "data", "aweme_urls.json")
 PAIR_IMG_DIR = os.path.join(REPO_ROOT, "tmp", "cache", "data", "images")
 _pairs_cache = {}
@@ -232,7 +232,7 @@ def _clean_warning(w):
     return str(w)[:200]
 
 
-# 与 data_process/parse_landing_pages.py normalize_url 保持一致,
+# 与 code/data_process/parse_landing_pages.py normalize_url 保持一致,
 # 用来把 carousels.json 的 external_url 对齐到 url_parse_res.json 的 key。
 _URL_DROP_PARAMS = {
     "ttclid", "gclid", "fbclid", "msclkid", "__clickid__", "_fbp", "_ga",
@@ -527,7 +527,7 @@ def api_url_parse():
 
 
 # ---------------- 相关性测试结果 ----------------
-CAROUSEL_QUERY_DIR = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/carousel_query")
+CAROUSEL_QUERY_DIR = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query")
 VAL_QUERIES_JSON = os.path.join(CAROUSEL_QUERY_DIR, "carousel_query_gen_val1000.json")
 VAL_SCORES_JSON = os.path.join(CAROUSEL_QUERY_DIR, "carousel_query_gen_val1000_scores.json")
 REL_MODELS = [

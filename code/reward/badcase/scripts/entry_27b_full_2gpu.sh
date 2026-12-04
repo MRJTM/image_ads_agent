@@ -38,7 +38,7 @@ MSZ=$(du -sm "$MODEL" 2>/dev/null | cut -f1); MSZ=${MSZ:-0}
 if [ "$MSZ" -lt 51000 ]; then
   echo "STEP stage_model (current ${MSZ}MB)" >> "$LOG"
   bash "$M/code/image_gen/scripts/stage_ckpt_parallel.sh" \
-    /mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Qwen/Qwen3.8-27B "$MODEL" 16 "$LOG" 2>&1 | tail -5
+    /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3.8-27B "$MODEL" 16 "$LOG" 2>&1 | tail -5
 fi
 echo "STEP staged venv=$(du -sh $VENV_LOCAL | cut -f1) model=$(du -sh $MODEL | cut -f1)" >> "$LOG"
 

@@ -5,7 +5,7 @@
 stage extract（CPU 多进程，正式任务里跑）：
   python3 reward/ctr/prepare_ocr_gpu.py extract \
       --images-dir tmp/cache/data/images \
-      --out-jsonl data/carousel_reward/20261001_20261030_feed/ocr/ocr_lines.jsonl \
+      --out-jsonl tmp/benchmark/carousel_reward/20261001_20261030_feed/ocr/ocr_lines.jsonl \
       --workers 20 --threads 1
 
   每张图一行 JSON：

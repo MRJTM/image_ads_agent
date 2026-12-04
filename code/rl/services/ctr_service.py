@@ -319,7 +319,7 @@ def _main() -> int:
     ap = argparse.ArgumentParser(description="CTRService 自检")
     ap.add_argument("--device", default=DEFAULT_DEVICE)
     ap.add_argument("--cases", default=str(
-        REPO_ROOT / "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"))
+        REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"))
     ap.add_argument("--repeat", type=int, default=5)
     args = ap.parse_args()
 

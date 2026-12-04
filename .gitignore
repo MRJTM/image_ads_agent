@@ -10,3 +10,4 @@ models
 .hf_cache/
 span.log
 shared_context/**/__pycache__/
+shared_context

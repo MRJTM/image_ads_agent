@@ -82,7 +82,7 @@ def lora_target_modules(model) -> List[str]:
 class Policy:
     def __init__(self, model_dir: Optional[str] = None, device: str = "cuda:0",
                  lora_r: int = 16, lora_alpha: int = 32,
-                 lora_dropout: float = 0.05, train_vision: bool = False,
+                 lora_dropout: float = 0.0, train_vision: bool = False,
                  max_new_tokens: int = 1024, policy_batch: int = 0,
                  logprob_batch: bool = True, logprob_chunk: int = 0,
                  grad_checkpointing: bool = True, load: bool = True):
@@ -156,6 +156,22 @@ class Policy:
             lora_dropout=float(lora_dropout), bias="none",
             target_modules=targets, task_type="CAUSAL_LM",
         )
+        # P1-4: every rank must start from byte-identical LoRA weights, else the
+        # first FedAvg merge averages four different models.  Seed right before
+        # adapter creation; RL_LORA_INIT_SEED=0 disables the extra seeding and
+        # restores the old per-rank random init.  The generator API is used
+        # instead of torch.manual_seed because the latter imports torch._dynamo,
+        # which fails to re-register ``_inductor_test`` on some images.
+        init_seed = int(os.environ.get("RL_LORA_INIT_SEED", "20261130"))
+        if init_seed:
+            torch.default_generator.manual_seed(init_seed)
+            try:
+                if torch.cuda.is_available():
+                    for gen in torch.cuda.default_generators:
+                        gen.manual_seed(init_seed)
+            except Exception as e:  # noqa: BLE001 - CPU seeding already done
+                print(f"[rl.policy] cuda seed skipped: {e!r}", flush=True)
+        self.lora_init_seed = init_seed
         self.model = get_peft_model(model, cfg)
         if self.train_vision:
             for name, p in self.model.named_parameters():
@@ -180,6 +196,26 @@ class Policy:
                 if "lora_" in name:
                     total += float(p.detach().float().pow(2).sum().item())
         return total ** 0.5
+
+    def adapter_fingerprint(self) -> str:
+        """sha256 over every LoRA tensor (name + bytes).
+
+        P1-4: ranks that started from the same ``RL_LORA_INIT_SEED`` must print
+        the same hash; ``multinode.log_adapter_fingerprint`` aborts a run whose
+        ranks were initialised differently.
+        """
+        import hashlib
+
+        import torch
+
+        h = hashlib.sha256()
+        with torch.no_grad():
+            for name, p in sorted(self.model.named_parameters()):
+                if "lora_" not in name:
+                    continue
+                h.update(name.encode())
+                h.update(p.detach().cpu().contiguous().view(-1).numpy().tobytes())
+        return h.hexdigest()
 
     def save_adapter(self, out_dir: str) -> None:
         os.makedirs(out_dir, exist_ok=True)

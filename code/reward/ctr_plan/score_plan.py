@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
-FEED = os.path.join(REPO, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 DEFAULT_CKPT = os.path.join(REPO, "outputs/20261125_022602_plan_ctr20_adapter/ckpt.pt")
 
 sys.path.insert(0, os.path.join(REPO, "code/reward/ctr"))

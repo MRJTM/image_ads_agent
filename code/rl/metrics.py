@@ -232,8 +232,12 @@ def install_ratio_tap() -> None:
         return
 
     @functools.wraps(orig)
-    def _wrapped(self, new_lp, old_lp, adv, total_tokens, loss_scale):
-        out = orig(self, new_lp, old_lp, adv, total_tokens, loss_scale)
+    def _wrapped(self, new_lp, old_lp, adv, total_tokens, loss_scale,
+                 tis=None, **kwargs):
+        # P1-3 adds an optional detached TIS weight; forward it verbatim so the
+        # tap never changes the loss (and never breaks the call signature).
+        out = orig(self, new_lp, old_lp, adv, total_tokens, loss_scale,
+                   tis=tis, **kwargs)
         _TAP.add(new_lp, old_lp, float(self.eps), float(self.kl_coef),
                  ref_lp=getattr(self, "_current_ref_lp", None))
         return out

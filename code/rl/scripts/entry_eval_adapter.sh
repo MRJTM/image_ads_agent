@@ -27,7 +27,7 @@ GROUP_SIZE=${GROUP_SIZE:-4}
 IMGS_PER_PLAN=${IMGS_PER_PLAN:-2}
 SEED=${SEED:-20261123}
 ADAPTER_DIR=${ADAPTER_DIR:-"$M/outputs/rl/grpo_rl_epoch2_20261123/steps/step_049/adapter_step000"}
-CASES_FILE=${CASES_FILE:-data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json}
+CASES_FILE=${CASES_FILE:-tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json}
 GPU_PLAN=${GPU_PLAN:-"0:policy,1:flux"}
 STAGE_ROOT=${STAGE_ROOT:-/tmp}
 export TVM_FFI_DISABLE_TORCH_C_DLPACK=1
@@ -91,7 +91,7 @@ fi
 if [ -f "$KLEIN_STAGE/.staged_ok" ]; then
   export KLEIN_DIR="$KLEIN_STAGE" KLEIN_STAGE_DIR="$KLEIN_STAGE"
 else
-  export KLEIN_DIR="$M/models/Flux/flux-3-image-klein"
+  export KLEIN_DIR="$M/tmp/models/black-forest-labs/flux-3-image-klein"
   unset KLEIN_STAGE_DIR
 fi
 echo "QWEN_VL_DIR=$QWEN_VL_DIR" >> "$PLOG"

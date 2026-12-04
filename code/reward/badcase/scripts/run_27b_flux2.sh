@@ -15,7 +15,7 @@ mkdir -p "$M/tmp/logs"
 PY=/mnt/bn/genai-global-apply-ml/zhijie/envs/unifiedreward/bin/python
 MODEL=${QWEN_MODEL:-/mnt/local/localcache00/qwen38}
 IDS=$(cat "$M/tmp/qwen27b_case_ids.txt" 2>/dev/null)
-OUT=${OUT_DIR:-$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval}
+OUT=${OUT_DIR:-$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval}
 STAMP=$(date -u +%Y%m%dT%H%M%S)
 
 export QWEN_FAST_PATH=0

@@ -34,7 +34,7 @@ import planner  # noqa: E402
 from ctr_service import CTRService  # noqa: E402
 from gen_service import GenService  # noqa: E402
 
-DEFAULT_CASES = (REPO_ROOT / "data/carousel_reward/20261001_20261030_feed"
+DEFAULT_CASES = (REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed"
                  / "image_gen_baseline/cases.json")
 DEFAULT_OUTDIR = "/tmp/grpo_rollout/smoke"
 

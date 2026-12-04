@@ -11,7 +11,7 @@ max_steps: 2   # 由提交者覆盖
 plan_scope: smoke
 # 每步消费的不同 case 数；0 = smoke 时按 cases/max_steps 均分、epoch 时用 4。
 cases_per_step: 0
-cases_file: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+cases_file: tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
 
 # --- GRPO / rollout ---
 group_size: 4          # 每个 case 采样几条 plan

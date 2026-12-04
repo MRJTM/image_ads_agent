@@ -39,5 +39,5 @@ jobRunParams:
     HEARTBEAT: "1"
     IMAGE_EDGE: "1280"
     MAX_NEW: "700"
-    OUT_DIR: "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen_formal_smoke"
+    OUT_DIR: "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen_formal_smoke"
 namespace: /user/caozhijie.07

@@ -75,7 +75,7 @@ PYTHONPATH=$SIGDIR CTR_CLIP_MODEL=google/siglip-base-patch16-224 \
         >> "$RD/encode_siglip.txt" 2>&1
 echo "$(date -u +%T) [siglip] encode exit=$?" >> "$PLOG"
 
-BIG=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+BIG=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
 echo "$(date -u +%T) [big] prepare images/features" >> "$PLOG"
 CTR_CLIP_MODEL=openai/clip-vit-large-patch14 \
   "$PY" "$C/prepare_data.py" --pairs-csv "$BIG" --skip-fetch --only-missing --workers 32 \
@@ -85,6 +85,6 @@ echo "$(date -u +%T) [big] prepare exit=$?" >> "$PLOG"
 
 run big3_v1_pool --pairs-csv "$BIG" --vision-emb vision_emb_l14.npz --text-emb text_emb_l14.npz --vision-dim 768 --text-dim 768 --split-date 20261027 --max-eval 20000
 run big3_v1_transformer --pairs-csv "$BIG" --vision-emb vision_emb_l14.npz --text-emb text_emb_l14.npz --vision-dim 768 --text-dim 768 --vision-arch transformer --split-date 20261027 --max-eval 20000
-OLD=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv
+OLD=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv
 run big3_old_transformer --pairs-csv "$OLD" --vision-emb vision_emb_l14.npz --text-emb text_emb_l14.npz --vision-dim 768 --text-dim 768 --vision-arch transformer --split-date 20261027 --max-eval 20000
 echo "$(date -u +%T) ALL_DONE" >> "$PLOG"

@@ -12,7 +12,7 @@ set -eu
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 PY311=${PY311:-/home/tiger/.local/bin/python3.11}
 V=${V:-/mnt/local/localcache00/venv_img}
-TARBALL=${TARBALL:-$M/tmp/venv_img.tar}
+TARBALL=${TARBALL:-$M/tmp/plan_ctr/venv_img.tar}
 
 echo "[venvL] base: $($PY311 -V 2>&1) target=$V"
 if [ -x "$V/bin/python" ] && "$V/bin/python" -c 'import torch' >/dev/null 2>&1; then

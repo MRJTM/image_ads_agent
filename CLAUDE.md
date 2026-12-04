@@ -4,7 +4,7 @@
 - 项目根：`/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent`（= 本文件所在目录，下文 `$M`）
 - 图像生成脚本：`code/image_gen/scripts/entry_imagegen_infer.sh`（入口）、`code/image_gen/run_local_models.py`（模型分发）
 - badcase VLM 评审：`code/reward/badcase/`（`entry_badcase_8b27b.sh` 双卡 8B+27B 入口）
-- 模型权重：`$M/models` → `/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/`（FLUX.2-dev 在 `Flux/FLUX.2-dev`，Qwen3-VL-8B 在 `SD/Qwen3-VL-8B-Instruct`）
+- 模型权重：`$M/tmp/models` → `/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/`（两级结构 `<org>/<model>`：FLUX.2-dev 在 `black-forest-labs/FLUX.2-dev`，Qwen3-VL-8B 在 `Qwen/Qwen3-VL-8B-Instruct`，claude 小模型如 `BAAI/bge-m3`、`openai/clip-vit-base-patch32`）；数据集：`$M/tmp/benchmark` → 共享盘 `carousel`
 - 运行日志：`$M/tmp/logs/`（scratch，随便写）；**结果**：`$M/outputs/<YYYYMMDD_HHMMSS>_任务名/`（目录规范见 `docs/CONVENTIONS.md`）
 
 ## GPU 访问方式
@@ -19,7 +19,7 @@ mlx job get <job_id>                 # 看 arnold_trial_status（queued/staging/
 ## outputs 目录规范（硬规则）
 - `outputs/` 根目录只允许 `YYYYMMDD_HHMMSS_任务名/` 子目录 + `overview.md`；**不许放任何散文件**。
 - 训练/评估产物进 run 目录（`settings.json` / `metrics.jsonl` / `best.pt` / `done.json` / `run.log`）；日志、心跳、探针、smoke 进 `tmp/logs/`。
-- 训练数据派生物（pairs csv、特征 npz、反推 json）进 `data/<业务域>/<窗口>/`。
+- 训练数据派生物（pairs csv、特征 npz、反推 json）进 `tmp/benchmark/<业务域>/<窗口>/`。
 - 新增 run 后跑 `python3 code/reward/ctr/scripts/make_outputs_overview.py` 刷新索引，`python3 code/tools/check_outputs_layout.py` 自检（可加 `--fix`）。
 验证结果读共享盘文件，不要相信 `mlx worker login` 的回程输出。
 
@@ -41,7 +41,7 @@ mlx worker login <worker> -- bash -lc "cd $M && \
   export MODELS=flux-2-dev HEARTBEAT=0 FLUX_STEPS=20 FLUX2_DEVICE_MAP=balanced LIMIT=3 \
   setsid nohup bash $M/code/image_gen/scripts/entry_imagegen_infer.sh > $M/outputs/flux2_debug.log 2>&1 < /dev/null &"
 ```
-结果：`$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/local_results.json` 里出现 `flux-2-dev` 记录；
+结果：`$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/local_results.json` 里出现 `flux-2-dev` 记录；
 图片在 `outputs/<carousel_id>/`。全量 = `LIMIT=0`（100 个 case）。
 
 ## 验收标准

@@ -13,7 +13,7 @@ set -x
 export PYTHONUNBUFFERED=1
 
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
-BAD=$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval
+BAD=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval
 RUN_ID=$(date -u +%Y%m%d_%H%M%S)
 RD=$M/outputs/${RUN_ID}_badcase_8b27b
 mkdir -p "$RD"
@@ -50,7 +50,7 @@ if [ "${SKIP_8B:-0}" != "1" ]; then
   ( CUDA_VISIBLE_DEVICES=0 BAD_CASE_NPROC=${NPROC_8B:-2} \
       COPY_MODEL=$COPY8 COPY_TARGET=/tmp/qwen8b \
       OUT_DIR=$BAD/qwen1280 \
-      QWEN_MODEL=/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/SD/Qwen3-VL-8B-Instruct \
+      QWEN_MODEL=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3-VL-8B-Instruct \
       bash "$ENTRY" --max-new-tokens "$MAX_NEW_8B" --image-max-edge 1280 ) &
   pids+=($!)
 fi
@@ -63,7 +63,7 @@ if [ "${SKIP_27B:-0}" != "1" ]; then
 
     echo "=== [GPU1] Qwen3.8-27B smoke: $SMOKE_N case(s), thinking=off max_new=$MAX_NEW_27B ==="
     COPY_MODEL=$COPY27 COPY_TARGET=/tmp/qwen38 OUT_DIR=$BAD \
-      QWEN_MODEL=/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Qwen/Qwen3.8-27B \
+      QWEN_MODEL=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3.8-27B \
       bash "$ENTRY" "${ARGS27[@]}" --limit "$SMOKE_N" --max-new-tokens "$MAX_NEW_27B"
     rc=$?
     echo "SMOKE_27B rc=$rc"

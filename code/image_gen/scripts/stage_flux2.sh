@@ -5,7 +5,7 @@
 # 3 of 7 transformer shards). Local NVMe reads at ~1.8 GB/s.
 # Idempotent: re-running skips files of identical size.
 set -u
-SRC=${FLUX2_SRC:-/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Flux/FLUX.2-dev}
+SRC=${FLUX2_SRC:-/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/black-forest-labs/FLUX.2-dev}
 DST=${FLUX2_LOCAL_DIR:-/mnt/local/localcache00/flux2dev}
 PAR=${FLUX2_COPY_PAR:-16}
 

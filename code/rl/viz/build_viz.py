@@ -22,10 +22,10 @@ from datetime import datetime, timezone
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 CASES_JSON = os.path.join(
-    REPO, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"
+    REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json"
 )
 BASE_IMG_DIR = os.path.join(
-    REPO, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline/images"
+    REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/images"
 )
 DATASET_NAME = "20261001_20261030_feed"
 
@@ -223,7 +223,7 @@ def build_manifest(run_dir):
             "plan_titles": "源数据无标题字段，留空，页面用 plan_text 摘要代替",
             "plan_subtitles": "源数据无副标题字段，留空",
             "images": "源数据 images[] 绝对路径；image_rels 为相对本页路径",
-            "ref_images": "data/.../image_gen_baseline/images/<cid>/ 下的原始 carousel/参考图",
+            "ref_images": "tmp/benchmark/.../image_gen_baseline/images/<cid>/ 下的原始 carousel/参考图",
         },
         "groups": groups,
     }

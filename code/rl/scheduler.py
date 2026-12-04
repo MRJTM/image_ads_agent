@@ -415,6 +415,504 @@ def _prompt_fragment_reason(prompt: str, min_words: int = 5) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# B1 Fix #3: image-path content gate, applied BEFORE the FLUX render.
+#
+# The plan-RM gate above checks Chinese layout text; an image plan's payload
+# is English prompts, so it needs its own checks.  A plan whose prompt is not
+# English, is badly under/over-long, invents a price, or throws away every
+# candidate reference image is a bad render we can skip entirely -- rendering
+# it burns a FLUX slot and then teaches the policy from a garbage image.
+# ---------------------------------------------------------------------------
+_IMG_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'\-]*")
+_IMG_PRICE_RE = re.compile(r"\b(discount|free|off)\b", re.IGNORECASE)
+
+
+def _img_gate_enabled() -> bool:
+    return (str(os.environ.get("IMG_GATE", "1")).strip().lower()
+            not in _GATE_FALSY)
+
+
+def img_gate_reason(plan: Optional[Dict[str, Any]], case: Dict[str, Any],
+                    n_candidates: int = 0) -> Optional[str]:
+    """Why an image-path plan fails the pre-render gate, or None if it passes."""
+    if not isinstance(plan, dict):
+        return "gate: no plan"
+    imgs = plan.get("imgs") or {}
+    if not isinstance(imgs, dict) or not imgs:
+        return "gate: no imgs"
+    product = case.get("product") or {}
+    price = product.get("price") if isinstance(product, dict) else None
+    has_price = price not in (None, "", [], {})
+    max_cjk = _env_float("IMG_GATE_MAX_CJK", 0.10)
+    min_words = int(_env_float("IMG_GATE_MIN_WORDS", 25))
+    max_words = int(_env_float("IMG_GATE_MAX_WORDS", 220))
+    # 20261201 review P0-1: the ``plan`` field reached no reward at all on the
+    # image path (CTR sees images only), so it drifted to English / copied
+    # prompt text.  It must be mostly Chinese (punctuation excluded).
+    # IMG_GATE_PLAN_CJK_MIN=0 disables the check.
+    plan_cjk_min = _env_float("IMG_GATE_PLAN_CJK_MIN", 0.5)
+    if plan_cjk_min > 0:
+        ptxt = str(plan.get("plan") or "")
+        pc = gate_cjk_ratio(ptxt)
+        if pc < plan_cjk_min:
+            return (f"gate: plan field not Chinese ({pc:.2f} cjk < "
+                    f"{plan_cjk_min:.2f})")
+    all_empty_refs = True
+    for key, spec in imgs.items():
+        if not isinstance(spec, dict):
+            return f"gate: {key} is not an object"
+        prompt = str(spec.get("prompt") or "")
+        if not prompt.strip():
+            return f"gate: {key}.prompt empty"
+        cjk = gate_cjk_ratio(prompt)
+        if cjk > max_cjk:
+            return f"gate: {key}.prompt non-English ({cjk:.2f} cjk > {max_cjk:.2f})"
+        n_words = len(_IMG_WORD_RE.findall(prompt))
+        if n_words < min_words:
+            return f"gate: {key}.prompt {n_words} words < {min_words}"
+        if max_words and n_words > max_words:
+            return f"gate: {key}.prompt {n_words} words > {max_words}"
+        if not has_price and (_IMG_PRICE_RE.search(prompt)
+                              or "$" in prompt or "%" in prompt):
+            return (f"gate: {key}.prompt claims price/discount but "
+                    "product.price is empty")
+        refs = spec.get("ref")
+        if refs:
+            all_empty_refs = False
+    if n_candidates > 0 and all_empty_refs:
+        return "gate: all ref=[] despite candidate reference images"
+    return None
+
+
+# ---------------------------------------------------------------------------
+# B1 Fix #4: relevance hard gate on the image path.
+#
+# A rendered plan whose images are "低相关" to the query is off-brand even if
+# CTR likes it.  ``score_relevance`` (code/reward/score_carousel.py) gives the
+# 高/中/低 label; a 低相关 plan is floored just above the group floor so it can
+# never outrank a legit plan.  IMG_REL_GATE=0 restores the old behaviour.
+# ---------------------------------------------------------------------------
+_REWARD_MOD_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reward")
+_REL_FN_CACHE: Dict[str, Any] = {"tried": False, "fn": None}
+
+
+def _img_rel_gate_enabled() -> bool:
+    return (str(os.environ.get("IMG_REL_GATE", "1")).strip().lower()
+            not in _GATE_FALSY)
+
+
+def _relevance_fn():
+    """Lazy import of ``score_relevance``; None if the model stack is absent."""
+    if _REL_FN_CACHE["tried"]:
+        return _REL_FN_CACHE["fn"]
+    _REL_FN_CACHE["tried"] = True
+    try:
+        import sys as _sys
+        if _REWARD_MOD_DIR not in _sys.path:
+            _sys.path.insert(0, _REWARD_MOD_DIR)
+        import score_carousel  # type: ignore
+        _REL_FN_CACHE["fn"] = score_carousel.score_relevance
+    except Exception as exc:  # noqa: BLE001 - gate is best-effort
+        print(f"[rl.rel_gate] score_relevance unavailable: {exc!r}",
+              flush=True)
+        _REL_FN_CACHE["fn"] = None
+    return _REL_FN_CACHE["fn"]
+
+
+def plan_relevance_pass(rel_fn, case: Dict[str, Any],
+                        rec: Dict[str, Any]) -> bool:
+    """True when a rendered plan's images are not 低相关 (errors count as pass)."""
+    imgs = [p for p in (rec.get("images") or []) if os.path.isfile(p)]
+    if not imgs:
+        return True
+    try:
+        r = rel_fn(case, imgs)
+    except Exception as exc:  # noqa: BLE001 - never kill a step on the model
+        print(f"[rl.rel_gate] score_relevance raised: {exc!r}", flush=True)
+        return True
+    if not isinstance(r, dict) or r.get("error"):
+        return True
+    return r.get("label") != "低相关"
+
+
+# ---------------------------------------------------------------------------
+# 20261201 修复img-ctr_reward口径: relevance gate must not fail open silently.
+#
+# The legacy ``plan_relevance_pass`` above treats "model missing / raised /
+# returned error" as PASS, so a broken gate let every 低相关 plan keep its CTR
+# reward with no trace in the metrics.  The training and validation paths now
+# go through ``apply_relevance_gate`` instead:
+#
+#   IMG_REL_GATE_ON_ERROR=fail     (default) any unavailability / exception /
+#                                  error result raises RelGateError -> the run
+#                                  stops (fail-fast).
+#   IMG_REL_GATE_ON_ERROR=degrade  the sample keeps its CTR reward but is
+#                                  tagged ``rel_pass=None``; the step row
+#                                  carries ``rel_gate_active`` (0 when the
+#                                  gate is unavailable) and ``rel_error_rate``
+#                                  so RunGuard (RL_UTIL_REL_ERR_MAX) can stop.
+#
+# ``relevance_readiness_probe`` runs once at startup (run_debug) on a
+# synthetic image so a missing ckpt/stack is found before step 0.
+# ---------------------------------------------------------------------------
+class RelGateError(RuntimeError):
+    """Relevance gate is configured on but cannot judge (fail-fast mode)."""
+
+    rl_fatal = True
+
+
+_REL_LABELS = ("高相关", "中相关", "低相关")
+
+
+def rel_gate_on_error() -> str:
+    """``fail`` (alias ``stop``; default) or ``degrade``."""
+    raw = str(os.environ.get("IMG_REL_GATE_ON_ERROR", "fail")).strip().lower()
+    return "degrade" if raw in ("degrade", "pass", "warn") else "fail"
+
+
+def rel_unjudged_policy() -> str:
+    """What a DEGRADED (unjudged) render earns: ``floor`` (default,
+    fail-closed: it can never outrank a judged legit plan) or ``ctr``
+    (fail-open, the pre-20261201 behaviour, opt-in only)."""
+    raw = str(os.environ.get("IMG_REL_UNJUDGED", "floor")).strip().lower()
+    return "ctr" if raw in ("ctr", "open", "pass") else "floor"
+
+
+def _rec_scored_images(rec: Dict[str, Any]) -> List[str]:
+    """The images the CTR scorer actually used for this rec (see rollout).
+
+    ``scored_images`` is written by ``RolloutEngine.score_plan``; recs from
+    fakes/legacy code fall back to "files that exist".
+    """
+    imgs = rec.get("scored_images")
+    if imgs is None:
+        imgs = rec.get("images") or []
+    return [p for p in imgs if os.path.isfile(p)]
+
+
+def relevance_check(rel_fn, case: Dict[str, Any], rec: Dict[str, Any]
+                    ) -> Tuple[Optional[bool], Optional[str]]:
+    """``(passed, error)``; ``passed`` is None whenever the gate could not judge."""
+    imgs = _rec_scored_images(rec)
+    if not imgs:
+        return None, "no scored image to judge"
+    try:
+        r = rel_fn(case, imgs)
+    except Exception as exc:  # noqa: BLE001 - classified by the caller
+        return None, f"score_relevance raised: {type(exc).__name__}: {exc}"[:300]
+    if not isinstance(r, dict):
+        return None, f"score_relevance returned {type(r).__name__}"
+    if r.get("error"):
+        return None, f"score_relevance error: {r.get('error')}"[:300]
+    if r.get("label") not in _REL_LABELS:
+        return None, f"score_relevance bad label {r.get('label')!r}"
+    return r.get("label") != "低相关", None
+
+
+def apply_relevance_gate(case: Dict[str, Any], img_recs: Dict[int, Dict[str, Any]],
+                         rel_fn_getter=None) -> Dict[str, Any]:
+    """Run the relevance gate over one case's CTR-scored renders (in place).
+
+    Sets ``rec["rel_pass"]`` (True/False, or None when degraded) on every rec
+    with a CTR score.  Returns per-case counters.  Shared verbatim by
+    ``run_step`` (training) and ``val_eval`` (validation).
+    """
+    out = {"rel_enabled": _img_rel_gate_enabled(), "rel_gate_active": 1,
+           "rel_checked": 0, "rel_rejects": 0, "rel_errors": 0}
+    if not out["rel_enabled"]:
+        out["rel_gate_active"] = 0
+        return out
+    todo = [g for g, r in sorted(img_recs.items()) if r.get("score") is not None]
+    if not todo:
+        return out
+    mode = rel_gate_on_error()
+    rel_fn = (rel_fn_getter or _relevance_fn)()
+    if rel_fn is None:
+        msg = ("relevance gate IMG_REL_GATE=1 but score_relevance is "
+               "unavailable")
+        if mode == "fail":
+            raise RelGateError(msg + " (set IMG_REL_GATE=0 to disable or "
+                               "IMG_REL_GATE_ON_ERROR=degrade to continue)")
+        print(f"[rl.rel_gate] DEGRADED: {msg}", flush=True)
+        out["rel_gate_active"] = 0
+        for g in todo:
+            img_recs[g]["rel_pass"] = None
+            img_recs[g]["rel_error"] = "unavailable"
+        out["rel_errors"] = len(todo)
+        out["rel_checked"] = len(todo)
+        return out
+    for g in todo:
+        rec = img_recs[g]
+        passed, err = relevance_check(rel_fn, case, rec)
+        out["rel_checked"] += 1
+        if err is not None:
+            if mode == "fail":
+                raise RelGateError(
+                    f"case={case.get('carousel_id')} plan={g}: {err}")
+            print(f"[rl.rel_gate] DEGRADED case={case.get('carousel_id')} "
+                  f"plan={g}: {err}", flush=True)
+            rec["rel_pass"] = None
+            rec["rel_error"] = err
+            out["rel_errors"] += 1
+            continue
+        rec["rel_pass"] = bool(passed)
+        if not passed:
+            out["rel_rejects"] += 1
+    return out
+
+
+def write_rel_probe_image(path: str) -> str:
+    """Write the readiness-probe PNG: 256x256 seeded RGB noise (~196 KB).
+
+    A solid-colour PNG compresses to ~156 bytes, below the 1024-byte floor in
+    ``score_carousel._valid_image``, so the probe could never pass (smoke r3,
+    2026-12-01).  Noise does not compress, which keeps it well above 1 KB.
+    """
+    import random
+    from PIL import Image  # type: ignore
+    rng = random.Random(20261201)
+    data = bytes(rng.getrandbits(8) for _ in range(256 * 256 * 3))
+    Image.frombytes("RGB", (256, 256), data).save(path)
+    return path
+
+
+def relevance_readiness_probe(rel_fn_getter=None, device: Optional[str] = None
+                              ) -> Dict[str, Any]:
+    """Startup check that the relevance gate can actually judge an image.
+
+    Runs ``score_relevance`` on a synthetic 256x256 noise PNG.  Returns a status
+    dict; in fail-fast mode (default) a not-ready gate raises RelGateError.
+    No-op (``{"rel_gate_active": 0}``) when IMG_REL_GATE=0.
+    """
+    if not _img_rel_gate_enabled():
+        return {"rel_gate_active": 0, "rel_probe": "disabled"}
+    import tempfile
+    t0 = time.time()
+    err: Optional[str] = None
+    label = None
+    rel_fn = (rel_fn_getter or _relevance_fn)()
+    if rel_fn is None:
+        err = "score_relevance unavailable (import failed)"
+    else:
+        try:
+            from PIL import Image  # type: ignore
+            with tempfile.TemporaryDirectory(prefix="rel_probe_") as td:
+                p = write_rel_probe_image(os.path.join(td, "probe.png"))
+                r = rel_fn({"carousel_id": "__rel_probe__",
+                            "query": "red shoes"}, [p])
+            if not isinstance(r, dict):
+                err = f"probe returned {type(r).__name__}"
+            elif r.get("error"):
+                err = f"probe error: {r.get('error')}"
+            elif r.get("label") not in _REL_LABELS:
+                err = f"probe bad label {r.get('label')!r}"
+            else:
+                label = r.get("label")
+        except Exception as exc:  # noqa: BLE001
+            err = f"probe raised {type(exc).__name__}: {exc}"
+    st = {"rel_gate_active": int(err is None), "rel_probe_label": label,
+          "rel_probe_error": err,
+          "rel_probe_seconds": round(time.time() - t0, 2),
+          "rel_gate_on_error": rel_gate_on_error()}
+    print(f"[rl.rel_gate] readiness probe: {st}", flush=True)
+    if err is not None and rel_gate_on_error() == "fail":
+        raise RelGateError(f"relevance gate not ready: {err} (set "
+                           "IMG_REL_GATE=0 to disable or "
+                           "IMG_REL_GATE_ON_ERROR=degrade to continue)")
+    return st
+
+
+# Image-path sample statuses (one per plan), shared by train and val.
+IMG_STATUS_OK = "ok"                    # complete render, CTR score, relevant
+IMG_STATUS_REL_FAIL = "rel_fail"        # 低相关 -> floor + IMG_REL_FAIL_BONUS
+IMG_STATUS_REL_UNJUDGED = "rel_unjudged"  # gate degraded -> floor (default)
+IMG_STATUS_RENDER_FAIL = "render_fail"  # no usable image / CTR None
+IMG_STATUS_PARTIAL = "render_partial"   # fewer than expected images ok
+IMG_STATUS_RENDER_ERROR = "render_error"  # render future raised
+IMG_STATUS_GATE_FAIL = "gate_fail"      # pre-render IMG_GATE rejection
+IMG_STATUS_PARSE_FAIL = "parse_fail"    # completion did not parse
+IMG_FAIL_STATUSES = (IMG_STATUS_RENDER_FAIL, IMG_STATUS_PARTIAL,
+                     IMG_STATUS_RENDER_ERROR)
+
+
+# 20261201 round3 P1-A: render errors the POLICY caused (nothing to render).
+# Every other render error text (worker exception, pipe, timeout, CUDA,
+# protocol...) is infrastructure.
+_POLICY_RENDER_ERRORS = ("empty prompt", "plan has no images")
+# round4/round5 (round4_review P2-b): a content/safety-filter REJECTION is also
+# the policy's doing (masking it would let a policy dodge negative gradients
+# with filtered prompts).  round4 matched bare substrings ("safety",
+# "inappropriate", ...), which also hit infra text such as
+# "OSError: [Errno 25] Inappropriate ioctl for device".  Now the worker's
+# message itself (after the rollout's "<img key>: " prefix) must START with a
+# filter verdict, or carry the structured marker ``SAFETY_FILTER:``; an
+# exception string ("OSError: ...", "worker error: ...") never matches.
+# Note: flux_worker / code/image_gen have no safety filter today, so this
+# only fires if one is added (or a test worker reports it).
+_SAFETY_FILTER_RE = re.compile(
+    r"^(?:safety[ _-]?filter|safety[ _-]?checker|nsfw|content[ _-]?filter"
+    r"|content[ _-]?policy)\b", re.IGNORECASE)
+_SAFETY_FILTER_MARKER = "SAFETY_FILTER:"
+
+
+def render_error_is_safety_filter(err: str) -> bool:
+    """True when a rollout render error is a worker safety-filter verdict."""
+    e = str(err or "").strip()
+    cands = [e]
+    if ": " in e:
+        cands.append(e.split(": ", 1)[1].strip())   # drop "<img key>: "
+    return any(c.startswith(_SAFETY_FILTER_MARKER) or _SAFETY_FILTER_RE.match(c)
+               for c in cands)
+
+
+_NEUTRAL_RENDER_ERRORS = ("partial render", "no valid image generated")
+
+
+def render_failure_is_infra(rec: Optional[Dict[str, Any]]) -> bool:
+    """True when a failed/partial render failed for infrastructure reasons.
+
+    "File missing" without any worker error stays a policy failure; any
+    worker/exception error is infrastructure and must not be blamed on the
+    plan (no -1σ penalty, not in the group statistics).
+    """
+    if not rec:
+        return True
+    errs = [str(e) for e in (rec.get("errors") or [])]
+    real = [e for e in errs
+            if not any(e.startswith(n) for n in _NEUTRAL_RENDER_ERRORS)]
+    if not real:
+        return False
+    return any(not (any(pe in e for pe in _POLICY_RENDER_ERRORS)
+                    or render_error_is_safety_filter(e))
+               for e in real)
+
+
+def img_floor_for(legit: List[float], fail_reward: float) -> float:
+    """Group-dynamic image floor (B1 Fix #2): strictly below every legit plan.
+
+    20261201 review P0-1: the gap below the worst legit plan is
+    ``max(IMG_FLOOR_MARGIN, IMG_FLOOR_STD_K * std(legit))`` -- a fixed 2.0
+    was "one slightly worse plan" when the legit spread is 1-6.
+    ``IMG_FLOOR_STD_K=0`` restores the fixed margin.
+    """
+    if str(os.environ.get("IMG_DYN_FLOOR", "1")).strip().lower() in _GATE_FALSY:
+        return float(fail_reward)
+    if legit:
+        margin = max(1e-3, _env_float("IMG_FLOOR_MARGIN", 2.0))
+        k = max(0.0, _env_float("IMG_FLOOR_STD_K", 1.0))
+        if k > 0 and len(legit) > 1:
+            mu = sum(legit) / len(legit)
+            sd = (sum((x - mu) ** 2 for x in legit) / len(legit)) ** 0.5
+            margin = max(margin, k * sd)
+        return min(legit) - margin
+    return _env_float("IMG_EMPTY_FLOOR", -25.0)
+
+
+def img_fail_adv_penalty() -> float:
+    """IMG_FAIL_ADV_PENALTY (default 1.0): absolute advantage penalty (σ
+    units, added after group normalization) for every non-``ok`` image-path
+    sample.  0 disables (pure group-relative advantages)."""
+    return max(0.0, _env_float("IMG_FAIL_ADV_PENALTY", 1.0))
+
+
+def assign_img_group_rewards(n: int, parsed_ok: List[bool],
+                             gate_rejects: Dict[int, str],
+                             img_recs: Dict[int, Dict[str, Any]],
+                             fail_reward: float
+                             ) -> Tuple[List[Dict[str, Any]], float]:
+    """PURE: one case's image-path outcomes -> per-plan reward + status.
+
+    Inputs are what the sample -> gate -> render -> relevance stages left
+    behind; nothing here touches a model, a file or a GPU, so training
+    (``run_step``) and validation (``val_eval``) give bit-identical rewards
+    for identical inputs.  Each output dict has ``reward``, ``status``,
+    ``raw_score`` (unshaped CTR, None if unscored), ``rel_pass`` and
+    ``floor``.  Returns ``(outcomes, floor)``.
+    """
+    unjudged_closed = rel_unjudged_policy() == "floor"
+
+    def _unjudged(rec: Dict[str, Any]) -> bool:
+        # rel gate was ON but could not judge (degrade mode).  rel_pass=None
+        # WITHOUT rel_error means "gate off" and stays legit.
+        return bool(rec.get("rel_error")) and rec.get("rel_pass") is None
+
+    legit: List[float] = []
+    for g, rec in img_recs.items():
+        if (rec.get("score") is not None and rec.get("rel_pass", True) is not False
+                and not (unjudged_closed and _unjudged(rec))
+                and _finite(rec.get("reward"))):
+            legit.append(float(rec["reward"]))
+    floor = img_floor_for(legit, fail_reward)
+    rel_bonus = _env_float("IMG_REL_FAIL_BONUS", 0.5)
+    outs: List[Dict[str, Any]] = []
+    for g in range(int(n)):
+        rec = img_recs.get(g)
+        o: Dict[str, Any] = {"plan_idx": g, "floor": floor, "raw_score": None,
+                             "rel_pass": None, "infra": False}
+        if rec is not None:
+            score = rec.get("score")
+            o["raw_score"] = (float(score) if score is not None
+                              and _finite(score) else None)
+            o["rel_pass"] = rec.get("rel_pass")
+            if "score" in rec and score is None:
+                o["status"] = (IMG_STATUS_PARTIAL if rec.get("render_partial")
+                               else IMG_STATUS_RENDER_FAIL)
+                o["reward"] = floor
+                o["infra"] = render_failure_is_infra(rec)
+            elif score is not None and rec.get("rel_pass", True) is False:
+                o["status"] = IMG_STATUS_REL_FAIL
+                o["reward"] = floor + rel_bonus
+            elif score is not None and unjudged_closed and _unjudged(rec):
+                # 20261201 review: a degraded gate must not be fail-open at
+                # the reward level -- an unjudged render is NOT legit.
+                o["status"] = IMG_STATUS_REL_UNJUDGED
+                o["reward"] = floor
+                o["infra"] = True     # relevance model down, not the plan
+            else:
+                # Legit (or a legacy rec without a ``score`` key, which keeps
+                # whatever reward it carries -- historical behaviour).
+                o["status"] = IMG_STATUS_OK
+                o["reward"] = float(rec.get("reward") or 0.0)
+        elif g in gate_rejects:
+            o["status"] = IMG_STATUS_GATE_FAIL
+            o["reward"] = floor
+        elif g < len(parsed_ok) and parsed_ok[g]:
+            # Parsed and passed the gate, but the render future raised / was
+            # lost: an image failure, not a parse failure.
+            o["status"] = IMG_STATUS_RENDER_ERROR
+            o["reward"] = floor
+            o["infra"] = True
+        else:
+            o["status"] = IMG_STATUS_PARSE_FAIL
+            o["reward"] = floor
+        outs.append(o)
+    return outs, floor
+
+
+def evaluate_img_group(rollout, case: Dict[str, Any], parsed_ok: List[bool],
+                       gate_rejects: Dict[int, str],
+                       rendered: Dict[int, Dict[str, Any]],
+                       fail_reward: float, rel_fn_getter=None
+                       ) -> Tuple[List[Dict[str, Any]], float,
+                                  Dict[int, Dict[str, Any]], Dict[str, Any]]:
+    """render recs -> CTR (finish_plan) -> relevance gate -> pure reward.
+
+    ``rendered`` maps plan index to the raw ``render_plan`` rec (plans that
+    were gated/unparsed/lost are simply absent).  Used by BOTH the training
+    step and validation, which is the whole point: one code path, one 口径.
+    Returns ``(outcomes, floor, img_recs, rel_stats)``.
+    """
+    img_recs: Dict[int, Dict[str, Any]] = {}
+    for g, rec in sorted(rendered.items()):
+        img_recs[g] = rollout.finish_plan(case, rec)
+    rel_stats = apply_relevance_gate(case, img_recs, rel_fn_getter)
+    outs, floor = assign_img_group_rewards(
+        len(parsed_ok), parsed_ok, gate_rejects, img_recs, fail_reward)
+    return outs, floor, img_recs, rel_stats
+
+
 class PlanGate:
     """Hard pass/fail content gate for one sampled (plan, completion) pair."""
 
@@ -565,6 +1063,11 @@ def _sample_one(policy, case: Dict[str, Any], group_size: int,
                                  temperature=temperature, top_p=top_p, seed=s,
                                  batch_size=policy_batch)
         except Exception as e:  # noqa: BLE001 - one poison case must not kill the step
+            if getattr(e, "rl_fatal", False):
+                # 20261201: vLLM integrity violations (prompt mismatch,
+                # truncated logprobs, missing token ids) are run-level, not
+                # case-level: stop instead of blacklisting a healthy case.
+                raise
             exc_list.append(e)
             errs.append(f"{type(e).__name__}: {e}"[:300])
             print(f"[rl.sched] sample failed for case {cid} "
@@ -708,7 +1211,8 @@ def _parse_and_submit(rollout, group: List[Dict[str, Any]],
                       bundles: List[Dict[str, Any]], base_ci: int, step: int,
                       imgs_per_plan: int, plan_rm: Any, render_pool,
                       marks: Dict[str, float],
-                      t_first_render: Optional[float] = None
+                      t_first_render: Optional[float] = None,
+                      img_gate_on: bool = False
                       ) -> Tuple[List[Any], List[Optional[Any]], Optional[float]]:
     """Parse every sample of one group, then submit all renders at once.
 
@@ -735,6 +1239,14 @@ def _parse_and_submit(rollout, group: List[Dict[str, Any]],
                 # No render: the plan text itself is the reward input.
                 all_futs.append(None)
                 continue
+            if img_gate_on:
+                greason = img_gate_reason(
+                    plan, case, len(bundle.get("candidates") or []))
+                if greason is not None:
+                    # B1 Fix #3: reject before spending a FLUX render.
+                    bundle.setdefault("_img_gate_reject", {})[g] = greason
+                    all_futs.append(None)
+                    continue
             if t_first_render is None:
                 t_first_render = time.time()
                 marks.setdefault("first_flux_start", t_first_render)
@@ -780,7 +1292,8 @@ def _prefetch_step(step: int, trainer, cases: List[Dict[str, Any]],
                                           policy_batch)
         prepared, all_futs, t_first_render = _parse_and_submit(
             rollout, group, bundles, base_ci, step, imgs_per_plan, plan_rm,
-            buf.render_pool, marks, t_first_render)
+            buf.render_pool, marks, t_first_render,
+            img_gate_on=bool(plan_rm is None and _img_gate_enabled()))
         out.append((gen_secs, prepared, all_futs))
     return {"prepared": True, "step": int(step),
             "sampled_at_step": int(sampled_at_step), "groups": out,
@@ -871,10 +1384,11 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
     """
     import torch
 
-    from grpo import group_advantages, parse_plan
+    from grpo import group_advantages, parse_plan, penalized_advantages
 
     policy = trainer.policy
     rollout = trainer.rollout
+    plan_cjks: List[float] = []   # image path: training-side plan-field CJK
     # Invalid or empty plans must score BELOW any real plan, otherwise GRPO
     # learns the cheapest degenerate output.  plan_rm keeps its -10 floor; the
     # image path uses IMG_FAIL_REWARD (default -20) because CTR rewards are
@@ -895,9 +1409,20 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
     gate_on = bool(gate.enabled and plan_rm is not None)
     gate_fail_n = 0
     case_gate_rates: List[float] = []   # M6: per-case gate failure share
+    # B1 Fix #3: the image path has its own pre-render gate (English prompts).
+    img_gate_on = bool(plan_rm is None and _img_gate_enabled())
+    n_img_gate_rejects = 0
+    n_rel_rejects = 0
+    img_floors: List[float] = []
     n_unscored = 0               # B2: samples with no shaped RM score
     floors: List[float] = []     # B2: per-case group floors (plan_rm only)
     n_img_fail = 0               # image path: plans that produced no score
+    n_img_partial = 0            # image path: partial renders (subset of fail)
+    n_img_infra = 0              # image path: infra failures masked from loss
+    n_img_fail_infra = 0         # round4: subset of n_img_fail that is infra
+    n_rel_checked = 0            # relevance gate: renders judged
+    n_rel_errors = 0             # relevance gate: could not judge (degrade)
+    rel_active = 1               # 0 once the gate degraded in this step
     t_step = time.time()
     cb = max(1, int(case_batch))
     stats: Dict[str, Any] = {
@@ -909,7 +1434,35 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
         "flux_seconds": 0.0, "ctr_seconds": 0.0, "plan_rm_seconds": 0.0,
         "tokens": 0, "loss": 0.0, "ratio_mean": [], "overlap": int(bool(overlap)),
         "fail_reward_used": fail_reward, "flux_respawns": 0,
+        "mismatch_kl": 0.0, "tis_clip_frac": 0.0,
     }
+
+    def _acc_tis(res: Dict[str, Any]) -> None:
+        """P1-1: token-weighted mismatch_kl / tis_clip_frac aggregation.
+
+        Reads the values out of ``_case_loss``'s return dict (not the
+        ``_last_*`` fields), so an already-queued overlap case cannot race
+        with the one currently in flight.
+        """
+        n = int(res.get("tis_tokens", 0) or 0)
+        if not n:
+            return
+        if res.get("behavior_ratio_p99") is not None:
+            stats.setdefault("_br99", []).append(float(res["behavior_ratio_p99"]))
+            stats.setdefault("_brmax", []).append(
+                float(res.get("behavior_ratio_max") or 0.0))
+        if res.get("behavior_clip"):
+            stats["_bc_tok"] = stats.get("_bc_tok", 0) + int(
+                res.get("clip_tokens", 0) or 0)
+            stats["_bc_clip"] = stats.get("_bc_clip", 0) + int(
+                res.get("clipped_tokens", 0) or 0)
+        stats.setdefault("_mk_samples", []).extend(
+            abs(float(x)) for x in (res.get("mismatch_kl_samples") or []))
+        stats["_mk_sum"] = stats.get("_mk_sum", 0.0) + float(
+            res.get("mismatch_kl", 0.0)) * n
+        stats["_cf_sum"] = stats.get("_cf_sum", 0.0) + float(
+            res.get("tis_clip_frac", 0.0)) * n
+        stats["_tis_tokens"] = stats.get("_tis_tokens", 0) + n
     sample_rows: List[Dict[str, Any]] = []
     loss_scale = 1.0 / max(1, len(cases))
     if torch.cuda.is_available():
@@ -1017,7 +1570,8 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
                 # renders so case_batch*G plans hit the replica pool at once.
                 prepared, all_futs, t_first_render = _parse_and_submit(
                     rollout, group, bundles, base_ci, step, imgs_per_plan,
-                    plan_rm, render_pool, marks, t_first_render)
+                    plan_rm, render_pool, marks, t_first_render,
+                    img_gate_on=img_gate_on)
 
             if (async_on and gi == len(groups) - 1 and next_cases
                     and next_step is not None):
@@ -1185,6 +1739,44 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
                               if shaped_by_g else
                               float(os.environ.get("PLAN_RM_FAIL_REWARD", "-10.0")))
 
+                # B1 Fix #2/#4: image path.  Resolve this case's renders,
+                # run the relevance hard gate, then set a *group-dynamic*
+                # floor from the legit (scored and relevant) plans -- the
+                # same shape as the plan-RM F2 floor, so a dead plan can
+                # never outrank a real one.
+                img_recs: Dict[int, Dict[str, Any]] = {}
+                img_outs: List[Dict[str, Any]] = []
+                img_floor = fail_reward
+                if plan_rm is None:
+                    # 20261201: render recs -> CTR -> relevance -> floor ->
+                    # reward all go through the SAME evaluate_img_group the
+                    # validation pass uses (val_eval._eval_val_shard).
+                    gate_rej = bundle.get("_img_gate_reject") or {}
+                    n_img_gate_rejects += len(gate_rej)
+                    rendered: Dict[int, Dict[str, Any]] = {}
+                    for g in range(len(bundle["samples"])):
+                        fut = all_futs[fi + g]
+                        if fut is None:
+                            continue
+                        try:
+                            rec = fut.result()
+                        except Exception as exc:  # noqa: BLE001
+                            print(f"[rl.sched] render future raised: {exc!r}",
+                                  flush=True)
+                            continue
+                        t_last_render = time.time()
+                        rendered[g] = rec
+                    img_outs, img_floor, img_recs, rel_st = evaluate_img_group(
+                        rollout, case, [p[0] for p in parsed], gate_rej,
+                        rendered, fail_reward, rel_fn_getter=_relevance_fn)
+                    n_rel_rejects += rel_st["rel_rejects"]
+                    n_rel_checked += rel_st["rel_checked"]
+                    n_rel_errors += rel_st["rel_errors"]
+                    if rel_st["rel_checked"]:
+                        rel_active = min(rel_active,
+                                         int(rel_st["rel_gate_active"]))
+                    img_floors.append(img_floor)
+
                 for g, s in enumerate(bundle["samples"]):
                     ok, plan, errs = parsed[g]
                     plan_oks.append(ok)
@@ -1243,40 +1835,61 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
                                 rec["parse_fail"] = True
                             if ok and not gate_oks.get(g, True):
                                 rec["gate_fail"] = True
-                    elif fut is not None:
-                        rec = fut.result()
-                        t_last_render = time.time()
-                        rec = rollout.finish_plan(case, rec)
-                        if "score" in rec and rec.get("score") is None:
-                            # Image path only (plan_rm is handled above): no
-                            # valid image (render raised / ok=false), CTR
-                            # returned None, or the CTR call raised.  The old
-                            # 0.0 outranked 31.6% of real plans (median +2.66,
-                            # p25 -1.07), so a dead plan collected a positive
-                            # advantage.  IMG_FAIL_REWARD (-20) sits strictly
-                            # below every observed real score.
-                            # ``score`` is always present on a rec produced by
-                            # render_plan/score_plan/_render_task; a rec that
-                            # has no score field at all is not one of these.
-                            rec["reward"] = fail_reward
                     else:
-                        _err = "; ".join(errs)[:500]
-                        if bundle.get("sample_error"):
-                            _err = ("sample_error: " + bundle["sample_error"]
-                                    + " | " + _err)
-                        rec = {
-                            "case_id": cid, "step": step, "plan_idx": g,
-                            "plan_text": "", "images": [], "rewards": [],
-                            "errors": ["parse_fail: " + _err],
-                            "reward": fail_reward, "score": None,
-                            "flux_seconds": 0.0, "ctr_seconds": 0.0,
-                            "parse_fail": True,
-                        }
+                        # Image path: the outcome was decided by the shared
+                        # assign_img_group_rewards; only the row is built here.
+                        o = img_outs[g]
+                        st_g = o["status"]
+                        if g in img_recs:
+                            rec = img_recs[g]
+                            rec["reward"] = o["reward"]
+                            if st_g == IMG_STATUS_REL_FAIL:
+                                rec["rel_fail"] = True
+                        elif st_g == IMG_STATUS_GATE_FAIL:
+                            # B1 Fix #3: rejected before rendering.
+                            rec = {
+                                "case_id": cid, "step": step, "plan_idx": g,
+                                "plan_text": "",
+                                "images": [], "image_records": [], "rewards": [],
+                                "errors": [bundle["_img_gate_reject"][g]],
+                                "reward": o["reward"], "score": None,
+                                "flux_seconds": 0.0, "ctr_seconds": 0.0,
+                                "gate_fail": True,
+                            }
+                        elif st_g == IMG_STATUS_RENDER_ERROR:
+                            rec = {
+                                "case_id": cid, "step": step, "plan_idx": g,
+                                "plan_text": (plan.get("plan") or "")[:1000],
+                                "images": [], "image_records": [], "rewards": [],
+                                "errors": ["render_error: render future lost"],
+                                "reward": o["reward"], "score": None,
+                                "flux_seconds": 0.0, "ctr_seconds": 0.0,
+                            }
+                        else:
+                            _err = "; ".join(errs)[:500]
+                            if bundle.get("sample_error"):
+                                _err = ("sample_error: " + bundle["sample_error"]
+                                        + " | " + _err)
+                            rec = {
+                                "case_id": cid, "step": step, "plan_idx": g,
+                                "plan_text": "", "images": [], "rewards": [],
+                                "errors": ["parse_fail: " + _err],
+                                "reward": o["reward"], "score": None,
+                                "flux_seconds": 0.0, "ctr_seconds": 0.0,
+                                "parse_fail": True,
+                            }
+                        rec["img_status"] = st_g
+                        if st_g != IMG_STATUS_OK:
+                            rec["floor_reward"] = round(o["floor"], 6)
+                        if st_g in IMG_FAIL_STATUSES:
+                            n_img_fail += 1
+                            if o.get("infra"):
+                                n_img_fail_infra += 1
+                        if st_g == IMG_STATUS_PARTIAL:
+                            n_img_partial += 1
                     marks.setdefault("first_flux_start", time.time() - (
                         rec.get("flux_seconds") or 0.0))
                     marks["last_flux_end"] = time.time()
-                    if plan_rm is None and "score" in rec and rec.get("score") is None:
-                        n_img_fail += 1
                     rewards.append(float(rec["reward"]))
                     stats["flux_seconds"] += float(rec.get("flux_seconds") or 0.0)
                     stats["ctr_seconds"] += float(rec.get("ctr_seconds") or 0.0)
@@ -1298,7 +1911,28 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
 
                 stats["rewards"].extend(rewards)
                 stats["parse_ok"].extend(plan_oks)
-                stats["advantages"].extend(group_advantages(rewards))
+                adv_pens: Optional[List[float]] = None
+                adv_mask: Optional[List[bool]] = None
+                if plan_rm is None and img_outs:
+                    # round3 P1-A: infra failures (FLUX/relevance down) are
+                    # masked out of the loss and the group statistics; only
+                    # policy-caused failures get the absolute penalty.
+                    adv_mask = [not o.get("infra") for o in img_outs]
+                    n_img_infra += sum(1 for x in adv_mask if not x)
+                    if not all(adv_mask):
+                        bundle["_adv_mask"] = adv_mask
+                    _pen = img_fail_adv_penalty()
+                    if _pen > 0:
+                        adv_pens = [(_pen if (o["status"] != IMG_STATUS_OK
+                                              and not o.get("infra"))
+                                     else 0.0) for o in img_outs]
+                        bundle["_adv_penalty"] = adv_pens
+                    for _g, (_ok, _pl, _e) in enumerate(parsed):
+                        if _ok and _pl is not None:
+                            plan_cjks.append(float(plan_content_stats(
+                                _pl.get("plan") or "")["cjk_ratio"]))
+                stats["advantages"].extend(
+                    penalized_advantages(rewards, adv_pens, adv_mask))
 
                 if plan_rm is not None:
                     n_unscored += sum(
@@ -1321,6 +1955,7 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
                         res.get("nonfinite_terms", 0) or 0)
                     stats["policy_logprob_seconds"] += res.get(
                         "logprob_seconds", 0.0)
+                    _acc_tis(res)
                     if res.get("tokens", 0) > 0:
                         stats["ratio_mean"].append(res["ratio_mean"])
                 del bundle
@@ -1332,6 +1967,7 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
             stats["nonfinite_terms"] = stats.get("nonfinite_terms", 0) + int(
                 res.get("nonfinite_terms", 0) or 0)
             stats["policy_logprob_seconds"] += res.get("logprob_seconds", 0.0)
+            _acc_tis(res)
             if res.get("tokens", 0) > 0:
                 stats["ratio_mean"].append(res["ratio_mean"])
     finally:
@@ -1376,6 +2012,47 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
         n_all = len(stats["parse_ok"])
         stats["img_fail_rate"] = (round(n_img_fail / n_all, 4)
                                   if n_all else 0.0)
+        # B1 Fix #3/#4: pre-render gate rejections and relevance-gate
+        # rejections, plus the group-dynamic floor actually used.
+        if img_gate_on:
+            stats["gate_fail_n"] = n_img_gate_rejects
+            stats["gate_fail_rate"] = (round(n_img_gate_rejects / n_all, 4)
+                                       if n_all else 0.0)
+        stats["img_partial_n"] = n_img_partial
+        stats["img_infra_fail_n"] = n_img_infra
+        # round4 (round3_verify P2): split render failures by cause.  The
+        # policy guard's degen_window reads only the policy share; an infra
+        # burst is RunGuard's infra-kind ``img_infra`` criterion.
+        stats["img_fail_rate_policy"] = (
+            round((n_img_fail - n_img_fail_infra) / n_all, 4) if n_all else 0.0)
+        stats["img_infra_fail_rate"] = (round(n_img_infra / n_all, 4)
+                                        if n_all else 0.0)
+        _iw = _env_float("IMG_INFRA_WARN_RATE", 0.1)
+        if n_all and _iw > 0 and n_img_infra / n_all > _iw:
+            print(f"[rl.sched] WARNING step={step} img_infra_fail_rate="
+                  f"{n_img_infra / n_all:.3f} > {_iw:g} (masked from the "
+                  f"loss; check FLUX/relevance workers)", flush=True)
+        if plan_cjks:
+            # 20261201 review P0-3: training-side plan-field CJK (same
+            # definition as val_cjk) so a language drift can stop the run.
+            stats["plan_cjk_p50"] = round(_quantile(plan_cjks, 0.5), 4)
+            stats["plan_cjk_mean"] = round(sum(plan_cjks) / len(plan_cjks), 4)
+        stats["img_fail_adv_penalty"] = img_fail_adv_penalty()
+        if _img_rel_gate_enabled():
+            stats["rel_reject_n"] = n_rel_rejects
+            stats["rel_reject_rate"] = (round(n_rel_rejects / n_all, 4)
+                                        if n_all else 0.0)
+            # 20261201: an explicitly-visible gate state.  rel_gate_active=0
+            # / rel_error_rate>0 only ever happen under
+            # IMG_REL_GATE_ON_ERROR=degrade (fail mode raises instead) and
+            # are what RunGuard's rel_gate criterion stops on.
+            stats["rel_gate_active"] = int(rel_active)
+            stats["rel_error_n"] = n_rel_errors
+            stats["rel_error_rate"] = (round(n_rel_errors / n_rel_checked, 4)
+                                       if n_rel_checked else 0.0)
+        if img_floors:
+            stats["img_floor_min"] = round(min(img_floors), 6)
+            stats["img_floor_p50"] = round(_quantile(img_floors, 0.5), 6)
     if guard_on:
         # Only written when the guard is armed: an unset environment must not
         # change a single metric field.
@@ -1411,6 +2088,31 @@ def run_step(trainer, cases: List[Dict[str, Any]], step: int, group_size: int,
         stats["plan_tokens_p90"] = _quantile(tok_lens, 0.9)
     stats.setdefault("infra_error_n", 0)
     stats.setdefault("empty_sample_n", 0)
+    n_tis_all = int(stats.pop("_tis_tokens", 0) or 0)
+    mk_sum = float(stats.pop("_mk_sum", 0.0) or 0.0)
+    cf_sum = float(stats.pop("_cf_sum", 0.0) or 0.0)
+    mk_samples = stats.pop("_mk_samples", None) or []
+    _br99 = stats.pop("_br99", None) or []
+    _brmax = stats.pop("_brmax", None) or []
+    if _br99:
+        # round3 P0-A: conservative step p99 = worst case-level p99.
+        stats["behavior_ratio_p99"] = round(max(_br99), 4)
+        stats["behavior_ratio_max"] = round(max(_brmax), 4)
+    _bc_tok = int(stats.pop("_bc_tok", 0) or 0)
+    _bc_clip = int(stats.pop("_bc_clip", 0) or 0)
+    if _bc_tok:
+        # 20261201 review P0-2: share of tokens whose gradient the
+        # behaviour-policy clip zeroed (the trust region actually binding).
+        stats["behavior_clip_frac"] = round(_bc_clip / _bc_tok, 6)
+    if n_tis_all:
+        stats["mismatch_kl"] = round(mk_sum / n_tis_all, 6)
+        stats["tis_clip_frac"] = round(cf_sum / n_tis_all, 6)
+    if mk_samples:
+        # 20261201 review P0-2: with RL_RECOMPUTE_OLD_LP the PPO ratio is ~1
+        # and clip never fires, so the vLLM/HF gap is the trust signal:
+        # p95/max over completions of |mean(log p_vLLM - log p_HF)|.
+        stats["mismatch_kl_p95"] = round(_quantile(mk_samples, 0.95), 6)
+        stats["mismatch_kl_max"] = round(max(mk_samples), 6)
     stats["ratio_mean"] = (
         sum(stats["ratio_mean"]) / len(stats["ratio_mean"])
         if stats["ratio_mean"] else 0.0)

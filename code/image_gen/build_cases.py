@@ -2,12 +2,12 @@
 """Build the 100-case image-generation comparison set.
 
 Input:
-  data/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json
-  data/carousel_reward/20261001_20261030_feed/carousel_query/carousel_query_gen_res.json
-  data/carousel_reward/20261001_20261030_feed/url_parse/url_parse_res.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/carousel_query_gen_res.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/url_parse_res.json
 
 Output:
-  data/carousel_reward/20261001_20261030_feed/image_gen_baseline/
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/
     cases.json              # keyed by normalized URL
     cases_meta.json         # sampling stats / category distribution
     deepseek_cache/*.json   # raw DeepSeek output per carousel
@@ -35,7 +35,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import requests
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 OUT_DIR = os.path.join(BASE, "image_gen_baseline")
 CACHE_DIR = os.path.join(OUT_DIR, "deepseek_cache")
 IMAGE_DIR = os.path.join(OUT_DIR, "images")

@@ -38,6 +38,100 @@ def log(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# P1-4: FedAvg swaps in averaged weights underneath the optimizer, so AdamW's
+# exp_avg / exp_avg_sq describe weights that no longer exist.  GRPOTrainer
+# registers its optimizer here; FedAvgSync clears the moments after a
+# successful merge (``RL_FEDAVG_RESET_OPT=0`` restores the old behaviour).
+_OPTIMIZERS: List[Any] = []
+
+
+def register_optimizer(opt: Any) -> None:
+    if opt is not None and all(opt is not o for o in _OPTIMIZERS):
+        _OPTIMIZERS.append(opt)
+
+
+def reset_registered_optimizers() -> int:
+    """Drop every AdamW state entry; returns how many optimizers were reset."""
+    n = 0
+    for opt in _OPTIMIZERS:
+        try:
+            opt.state.clear()
+            n += 1
+        except Exception:  # noqa: BLE001 - a fake/mocked optimizer is fine
+            pass
+    return n
+
+
+def _reset_opt_enabled() -> bool:
+    return os.environ.get("RL_FEDAVG_RESET_OPT", "1").strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+def log_adapter_fingerprint(policy: Any, out_dir: str, rank: int,
+                            num_nodes: int,
+                            timeout: float = 300.0) -> Dict[str, Any]:
+    """P1-4: every rank publishes its LoRA hash; unequal hashes are fatal.
+
+    Called once after load.  With ``RL_LORA_INIT_CHECK=0`` this only logs.
+    P1-3: ``RL_LORA_INIT_SEED=0`` explicitly opts out of shared seeding, so a
+    hash mismatch is *expected* and only warns (never kills a multi-rank run).
+    """
+    try:
+        fp = policy.adapter_fingerprint()
+    except Exception as e:  # noqa: BLE001 - never block a run on the probe
+        log(f"adapter fingerprint unavailable: {e!r}")
+        return {"skipped": True, "error": f"{type(e).__name__}: {e}"}
+    path = os.path.join(out_dir, "sync", "init", f"rank{rank}.json")
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"rank": rank, "fingerprint": fp,
+                       "lora_init_seed": os.environ.get(
+                           "RL_LORA_INIT_SEED", "20261130")}, f)
+        os.replace(tmp, path)
+    except Exception as e:  # noqa: BLE001
+        log(f"adapter fingerprint write failed: {e!r}")
+        return {"skipped": True, "fingerprint": fp}
+    detail: Dict[str, Any] = {"fingerprint": fp, "ranks": {}, "mismatch": []}
+    if num_nodes <= 1:
+        log(f"adapter init fingerprint={fp[:16]} (single node)")
+        return detail
+    wanted = [os.path.join(out_dir, "sync", "init", f"rank{r}.json")
+              for r in range(num_nodes)]
+    if not _wait_for(wanted, timeout):
+        log(f"adapter init fingerprints incomplete after {timeout:.0f}s")
+        return detail
+    for r, p in enumerate(wanted):
+        try:
+            with open(p) as f:
+                detail["ranks"][r] = json.load(f).get("fingerprint")
+        except Exception:  # noqa: BLE001
+            detail["ranks"][r] = None
+    vals = {v for v in detail["ranks"].values() if v}
+    seed_off = os.environ.get("RL_LORA_INIT_SEED", "20261130").strip() == "0"
+    detail["seed_disabled"] = seed_off
+    if len(vals) > 1:
+        detail["mismatch"] = sorted(vals)
+        msg = (f"LoRA init fingerprints differ across ranks: {detail['ranks']} "
+               f"(set RL_LORA_INIT_SEED / do not disable it)")
+        log(msg)
+        check_on = os.environ.get(
+            "RL_LORA_INIT_CHECK", "1").strip().lower() not in (
+                "0", "false", "no", "off")
+        # P1-3: seed=0 means the divergence is by design -> warn only.
+        if seed_off:
+            log("RL_LORA_INIT_SEED=0: hash mismatch is expected, "
+                "not raising (ranks keep their own init)")
+        elif check_on:
+            raise RuntimeError(msg)
+    else:
+        log(f"adapter init fingerprint={fp[:16]} identical on "
+            f"{len(detail['ranks'])} ranks")
+    return detail
+
+
+# ---------------------------------------------------------------------------
 # Rank discovery
 # ---------------------------------------------------------------------------
 @dataclass
@@ -556,6 +650,14 @@ class FedAvgSync:
             state = _adapter_state(merged)
             with torch.no_grad():
                 set_peft_model_state_dict(self.policy.model, state)
+            # P1-4: the merged weights are a new point in parameter space, so
+            # the AdamW moments accumulated on the local weights are stale.
+            if _reset_opt_enabled():
+                n_opt = reset_registered_optimizers()
+                detail["optimizer_reset"] = n_opt
+                if n_opt:
+                    log(f"fedavg step={step}: optimizer state reset after "
+                        f"merge ({n_opt} optimizer(s))")
             if self.vllm is not None:
                 secs = self.vllm.sync_adapter(merged, f"merged{step:03d}")
                 detail["vllm_load_seconds"] = round(secs, 3)

@@ -68,7 +68,7 @@ for d in "$M/tmp/pylibs/torch260/nvidia/nccl/lib" /usr/lib/x86_64-linux-gnu \
 done
 
 # 5) diag 门：import 通了才继续
-plan_n=$(ls "$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline/argon_20261120_flux3/plans/api"/*.json 2>/dev/null | wc -l)
+plan_n=$(ls "$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline/argon_20261120_flux3/plans/api"/*.json 2>/dev/null | wc -l)
 echo "plans=$plan_n" >> "$PLOG/probe.log"
 [ "$plan_n" -ge 100 ] || { echo "PLANS_MISSING" >> "$PLOG/probe.log"; exit 3; }
 
@@ -80,7 +80,7 @@ else
 fi
 
 # 6) flux3 出图（KLEIN_PYLIBS 由 run_agent_worker.sh 自动 stage 到 node-local）
-export KLEIN_DIR=${KLEIN_DIR:-$M/models/Flux/flux-3-image-klein}
+export KLEIN_DIR=${KLEIN_DIR:-$M/tmp/models/black-forest-labs/flux-3-image-klein}
 # 正式 pod 里 /mnt/local 不可写（那是 workspace worker 的本地盘），本地盘用 ARNOLD_WORKSPACE_LOCAL_DISK_PATH
 export KLEIN_PYLIBS=${KLEIN_PYLIBS:-$LOCAL/pylibs_klein}
 echo "[$(date '+%H:%M:%S')] gen start" >> "$M/tmp/logs/argon_flux3_gen.log"

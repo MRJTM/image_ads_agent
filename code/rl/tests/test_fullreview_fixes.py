@@ -728,6 +728,10 @@ class F6BackendFieldsTest(_Env):
         run.assert_not_called()
 
     def test_truncation_and_missing_ids_are_counted(self):
+        # 20261201: VLLM_STRICT=1 (default) now raises on these; the legacy
+        # count-and-continue behaviour is what VLLM_STRICT=0 keeps.
+        self.addCleanup(self._put, "VLLM_STRICT", os.environ.get("VLLM_STRICT"))
+        os.environ["VLLM_STRICT"] = "0"
         vr = vllm_backend.VllmRollout(
             "/m", 1, prompt_builder=lambda c: ([{"role": "user", "content": "x"}], [], {}))
         resp = {"prompt_token_ids": [1, 2], "choices": [
@@ -1047,7 +1051,11 @@ class SubmitPackageTest(unittest.TestCase):
     def test_knobs(self):
         e = self.e
         self.assertTrue(all(isinstance(v, str) for v in e.values()))
-        self.assertEqual(e["KL_COEF"], "0.04")
+        # 20261201 round3: the package is the 11-30 07:25 snapshot of the
+        # plan-ctr run c, which really ran with KL_COEF=0.2 (see
+        # shared_context/code_dev/20261130_plan_ctr_rl.md); the old 0.04
+        # assertion was stale, the package is the source of truth.
+        self.assertEqual(e["KL_COEF"], "0.2")
         self.assertEqual(e["RL_REF_KL"], "1")
         self.assertEqual(e["SAVE_EVERY"], "20")
         self.assertEqual(e["CASES_FILE"], "outputs/rl/_dataset_cache/train_cases.json")

@@ -26,10 +26,10 @@ import requests
 from PIL import Image
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-sys.path.insert(0, os.path.join(REPO_ROOT, "data_process"))
+sys.path.insert(0, os.path.join(REPO_ROOT, "code/data_process"))
 
 DEFAULT_PAIRS = os.path.join(
-    REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv"
+    REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv"
 )
 DEFAULT_OUT = os.path.join(REPO_ROOT, "tmp/cache/data")
 FEED_QUERY_TOKEN = "[FEED]"  # feed 流量没有 query，用缺省 token
@@ -96,15 +96,31 @@ def fetch_urls(aweme_ids, out_path, chunk_size=50, workers=8):
 
 
 # ---------------------------------------------------------------- B. images
+# ByteDance CDN hosts intermittently reset TLS from worker pods; a short timeout
+# plus more retries and a per-thread keep-alive session raises the success rate
+# a lot. Defaults preserve the old behaviour.
+DOWNLOAD_TIMEOUT = float(os.environ.get("DOWNLOAD_TIMEOUT", "20"))
+DOWNLOAD_RETRIES = int(os.environ.get("DOWNLOAD_RETRIES", "3"))
+_TL = threading.local()
+
+
+def _session():
+    s = getattr(_TL, "s", None)
+    if s is None:
+        s = requests.Session()
+        _TL.s = s
+    return s
+
+
 def _download_one(args):
     aweme_id, idx, url, img_dir = args
     path = os.path.join(img_dir, str(aweme_id), f"{idx}.jpg")
     if os.path.exists(path) and os.path.getsize(path) > 0:
         return path, True
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    for attempt in range(3):
+    for attempt in range(DOWNLOAD_RETRIES):
         try:
-            r = requests.get(url, timeout=20)
+            r = _session().get(url, timeout=DOWNLOAD_TIMEOUT)
             if r.status_code != 200 or not r.content:
                 raise RuntimeError(f"status {r.status_code}")
             import io
@@ -118,9 +134,9 @@ def _download_one(args):
             os.replace(tmp, path)
             return path, True
         except Exception:
-            if attempt == 2:
+            if attempt + 1 >= DOWNLOAD_RETRIES:
                 return path, False
-            time.sleep(0.5 * (attempt + 1))
+            time.sleep(min(2.0, 0.3 * (attempt + 1)))
     return path, False
 
 
@@ -410,7 +426,8 @@ def main():
         print(f"[A] only-missing: {before} -> {len(urls_map)} aweme need images/features")
 
     if not args.skip_images:
-        download_images(urls_map, img_dir, workers=min(32, args.workers))
+        download_images(urls_map, img_dir,
+                        workers=min(int(os.environ.get("DOWNLOAD_WORKERS", "32")), args.workers))
     if not args.skip_encode:
         encode_vision(urls_map, img_dir, os.path.join(args.out_dir, f"{args.vision_emb_name}.npz"), args.workers)
         texts = [FEED_QUERY_TOKEN]

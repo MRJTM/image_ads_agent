@@ -49,7 +49,7 @@
 ## 输入 / 输出
 
 输入数据（单图生成对比）：
-`data/carousel_reward/20261001_20261030_feed/image_gen_baseline/`
+`tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/`
 
 - `cases.json`：100 个 case，含 `product`（url_parse 商品事实）、
   `reference_images[].local_path`、`prompt`、`overlay_text`、`query`
@@ -110,7 +110,7 @@ python code/reward/badcase/run_eval.py --backend gemini \
 ```
 
 Qwen 默认模型路径：
-`/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/Qwen/Qwen3.8-27B`
+`/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3.8-27B`
 （可用 `--qwen-model` / `BADCASE_QWEN_MODEL` 覆盖）。需要
 `transformers>=5.3`（`Qwen3_5ForConditionalGeneration`）；worker 上使用
 `/mnt/bn/genai-global-apply-ml/zhijie/envs/unifiedreward` 的 Python。

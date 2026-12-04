@@ -24,7 +24,7 @@ from typing import Dict, List
 import numpy as np
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
-FEED = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 PLAN_DIR = os.path.join(FEED, "plan_infer")
 OUT_NPZ = os.path.join(FEED, "plan_emb.npz")
 MAX_CHUNKS = 8
@@ -32,8 +32,34 @@ MAX_CHUNKS = 8
 sys.path.insert(0, os.path.join(REPO_ROOT, "code/reward/ctr"))
 
 
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+# 英文里不该当句末的缩写（先占位再切，避免 "e.g. Foo" / "9 p.m. Start" 被切开）
+_EN_ABBR = ("e.g.", "i.e.", "etc.", "vs.", "Mr.", "Mrs.", "Ms.", "Dr.", "St.", "No.",
+            "p.m.", "a.m.", "U.S.", "Inc.", "Ltd.", "Co.")
+
+
+def _split_plan_en(text: str) -> List[str]:
+    """英文 plan 按句切分：先按 "; " 切，再按 句末标点 + 空白 + 大写/数字/引号开头 切。
+
+    只有整段不含中文时才走这里，中文路径的行为完全不变。
+    """
+    prot = text.replace("\r", "\n")
+    for a in _EN_ABBR:
+        prot = prot.replace(a, a.replace(".", "\x00"))
+    parts = []
+    # 中文路径按 。；; 切，英文译文常把 "；" 译成 "; "，这里同样切开，句数才与原文可比
+    for seg in re.split(r";\s+", prot):
+        parts.extend(re.split(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z0-9\"'(\[])", seg))
+    parts = [p.replace("\x00", ".").strip().rstrip(";").strip() for p in parts]
+    parts = [p for p in parts if p]
+    return parts or ([text.strip()] if text.strip() else [])
+
+
 def split_plan(plan: str) -> List[str]:
-    parts = [p.strip() for p in re.split(r"[。；;]\s*", plan or "") if p.strip()]
+    plan = plan or ""
+    if plan.strip() and not _CJK_RE.search(plan):
+        return _split_plan_en(plan)
+    parts = [p.strip() for p in re.split(r"[。；;]\s*", plan) if p.strip()]
     return parts or ([plan.strip()] if plan and plan.strip() else [])
 
 

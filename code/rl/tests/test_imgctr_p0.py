@@ -35,6 +35,7 @@ for _p in (REPO, os.path.join(REPO, "code", "agent"), RL_DIR):
 import torch  # noqa: E402
 import grpo  # noqa: E402
 import metrics  # noqa: E402
+import planner  # noqa: E402
 import rollout as rollout_mod  # noqa: E402
 import run_debug  # noqa: E402
 import scheduler  # noqa: E402
@@ -106,7 +107,12 @@ class TestFailRewardFloor(unittest.TestCase):
 
     def test_run_step_records_image_floor(self):
         rollout = SimpleNamespace(plan_rm=None, n_replicas=1)
-        with mock.patch.dict(os.environ, {"IMG_FAIL_REWARD": "-20.0"},
+        # B1 Fix #2: the image path now applies a group-dynamic floor.  An
+        # all-parse-fail group has no legit plan, so it would land on
+        # IMG_EMPTY_FLOOR (-25); roll the dynamic floor back to assert the
+        # original static -20 behaviour this test documents.
+        with mock.patch.dict(os.environ, {"IMG_FAIL_REWARD": "-20.0",
+                                          "IMG_DYN_FLOOR": "0"},
                              clear=False):
             st = self._run_step(rollout)
         self.assertEqual(st["fail_reward_used"], -20.0)
@@ -195,13 +201,21 @@ class TestImgFailFloor(unittest.TestCase):
     def _run_step(self, behavior: str = "ok", ctr=None, group_size: int = 2,
                   env: dict | None = None) -> dict:
         bundle = _ok_bundle(group_size)
+        # B1 Fix #2/#3/#4 roll back to the pre-fix behaviour here: static
+        # floor, and no pre-render / relevance gate, so these tests keep
+        # asserting exactly what they did before (the new gates have their own
+        # test classes below).
+        base_env = {"IMG_FAIL_REWARD": "-20.0", "IMG_DYN_FLOOR": "0",
+                    "IMG_GATE": "0", "IMG_REL_GATE": "0"}
+        if env:
+            base_env.update(env)
         with tempfile.TemporaryDirectory() as td:
             engine = rollout_mod.RolloutEngine(
                 flux=None, flux_clients=[_GenFlux(behavior=behavior)],
                 rollout_root=os.path.join(td, "rollout"))
             trainer = _FakeTrainer(engine)
             trainer.out_dir = td
-            with mock.patch.dict(os.environ, env or {"IMG_FAIL_REWARD": "-20.0"},
+            with mock.patch.dict(os.environ, base_env,
                                  clear=False), \
                     mock.patch.object(rollout_mod.score_carousel, "score_ctr",
                                       ctr or _ctr_ok), \
@@ -486,6 +500,283 @@ class TestRefKLEnabled(unittest.TestCase):
         self.assertAlmostEqual(tap["kl"], expected_kl, places=4)
         self.assertGreater(tap["kl"], 0.0)
         self.assertAlmostEqual(res["loss"], 0.1 * expected_kl, places=5)
+
+
+# ---------------------------------------------------------------------------
+# B1 Fix #2  image-path group-dynamic floor
+# ---------------------------------------------------------------------------
+_LONG_PROMPT = (
+    "A premium nine by sixteen vertical mobile advertising image of a modern "
+    "red sports car parked on a clean concrete plaza at golden hour, soft "
+    "natural daylight, shallow depth of field, crisp commercial photography, "
+    "high detail, believable colour, generous negative space at the top for a "
+    "short headline overlay, realistic materials and textures, correct "
+    "proportions and reflections")
+_SHORT_PROMPT = "a red car"
+
+
+def _long_plan_text(prompt: str = _LONG_PROMPT) -> str:
+    return json.dumps(
+        {"plan": "中文计划：用参考图做主图",
+         "imgs": {"img1": {"prompt": prompt, "ref": []}}},
+        ensure_ascii=False)
+
+
+def _bundle(texts) -> dict:
+    return {"inputs": {}, "candidates": [],
+            "samples": [{"text": t, "token_ids": [1, 2],
+                         "old_logprobs": [0.0, 0.0]} for t in texts]}
+
+
+def _ctr_score(value):
+    def _fn(case, paths, device=None):
+        return {"score": value}
+    return _fn
+
+
+class TestImgDynFloor(unittest.TestCase):
+    """The image floor follows the group's legitimate plans so a dead plan can
+    never outrank a real one (plan_rm F2 parity), with an empty-group fallback
+    and a rollback switch."""
+
+    def _run(self, texts, env=None, ctr=None) -> dict:
+        bundle = _bundle(texts)
+        base_env = {"IMG_GATE": "0", "IMG_REL_GATE": "0"}
+        if env:
+            base_env.update(env)
+        with tempfile.TemporaryDirectory() as td:
+            engine = rollout_mod.RolloutEngine(
+                flux=None, flux_clients=[_GenFlux()],
+                rollout_root=os.path.join(td, "rollout"))
+            trainer = _FakeTrainer(engine)
+            trainer.out_dir = td
+            with mock.patch.dict(os.environ, base_env, clear=False), \
+                    mock.patch.object(rollout_mod.score_carousel, "score_ctr",
+                                      ctr or _ctr_score(5.0)), \
+                    mock.patch.object(scheduler, "_sample_group",
+                                      return_value=([bundle], 0.0)):
+                return scheduler.run_step(
+                    trainer, [{"carousel_id": "c1"}], step=0,
+                    group_size=len(texts), imgs_per_plan=1, overlap=False,
+                    case_batch=1)
+
+    def test_legit_present_floor_is_min_minus_margin(self):
+        st = self._run([_long_plan_text(), "definitely not a plan"])
+        # legit plan scores 5.0; floor = 5.0 - 2.0 (IMG_FLOOR_MARGIN)
+        self.assertEqual(st["rewards"], [5.0, 3.0])
+        self.assertAlmostEqual(st["img_floor_min"], 3.0)
+        self.assertAlmostEqual(st["img_floor_p50"], 3.0)
+
+    def test_empty_group_falls_back_to_empty_floor(self):
+        st = self._run(["definitely not a plan", "still not a plan"])
+        self.assertEqual(st["rewards"], [-25.0, -25.0])
+        self.assertAlmostEqual(st["img_floor_min"], -25.0)
+
+    def test_rollback_restores_static_fail_reward(self):
+        st = self._run([_long_plan_text(), "definitely not a plan"],
+                       env={"IMG_DYN_FLOOR": "0", "IMG_FAIL_REWARD": "-20.0"})
+        self.assertEqual(st["rewards"], [5.0, -20.0])
+
+    def test_margin_env_moves_the_floor(self):
+        st = self._run([_long_plan_text(), "definitely not a plan"],
+                       env={"IMG_FLOOR_MARGIN": "1.0"})
+        self.assertEqual(st["rewards"], [5.0, 4.0])
+
+
+class TestImgGateIntegration(unittest.TestCase):
+    def test_gate_reject_before_render_is_floored_and_counted(self):
+        # g=0 renders and scores 5.0; g=1's prompt is too short -> rejected
+        # before FLUX, floored at min(legit) - margin = 3.0, and counted.
+        bundle = _bundle([_long_plan_text(), _long_plan_text(_SHORT_PROMPT)])
+        env = {"IMG_GATE": "1", "IMG_REL_GATE": "0"}
+        with tempfile.TemporaryDirectory() as td:
+            engine = rollout_mod.RolloutEngine(
+                flux=None, flux_clients=[_GenFlux()],
+                rollout_root=os.path.join(td, "rollout"))
+            trainer = _FakeTrainer(engine)
+            trainer.out_dir = td
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(rollout_mod.score_carousel, "score_ctr",
+                                      _ctr_score(5.0)), \
+                    mock.patch.object(scheduler, "_sample_group",
+                                      return_value=([bundle], 0.0)):
+                st = scheduler.run_step(
+                    trainer, [{"carousel_id": "c1"}], step=0, group_size=2,
+                    imgs_per_plan=1, overlap=False, case_batch=1)
+        self.assertEqual(st["rewards"], [5.0, 3.0])
+        self.assertEqual(st["gate_fail_n"], 1)
+        self.assertAlmostEqual(st["gate_fail_rate"], 0.5)
+
+
+# ---------------------------------------------------------------------------
+# B1 Fix #3  pre-render image gate: four reject types + pass
+# ---------------------------------------------------------------------------
+class TestImgGateReason(unittest.TestCase):
+    @staticmethod
+    def _case(price=None) -> dict:
+        return {"carousel_id": "c1",
+                "product": ({} if price is None else {"price": price})}
+
+    @staticmethod
+    def _plan(prompt: str, ref=None) -> dict:
+        return {"plan": "中文", "imgs": {"img1": {"prompt": prompt,
+                                                  "ref": ref or []}}}
+
+    def test_clean_plan_passes(self):
+        self.assertIsNone(scheduler.img_gate_reason(
+            self._plan(_LONG_PROMPT, ref=["R0"]), self._case("$99"), 1))
+
+    def test_reject_non_english(self):
+        prompt = ("一件红色跑车停在广场上" * 4
+                  + " a red sports car parked on a plaza with soft light")
+        reason = scheduler.img_gate_reason(self._plan(prompt), self._case(), 0)
+        self.assertIsNotNone(reason)
+        self.assertIn("non-English", reason)
+
+    def test_reject_too_few_words(self):
+        reason = scheduler.img_gate_reason(
+            self._plan(_SHORT_PROMPT), self._case(), 0)
+        self.assertIsNotNone(reason)
+        self.assertIn("words <", reason)
+
+    def test_reject_too_many_words(self):
+        prompt = " ".join(["car"] * 260)
+        reason = scheduler.img_gate_reason(self._plan(prompt), self._case(), 0)
+        self.assertIsNotNone(reason)
+        self.assertIn("words >", reason)
+
+    def test_reject_price_when_product_price_empty(self):
+        prompt = _LONG_PROMPT + " now 50% off this week only"
+        reason = scheduler.img_gate_reason(self._plan(prompt), self._case(), 0)
+        self.assertIsNotNone(reason)
+        self.assertIn("price", reason)
+
+    def test_price_allowed_when_product_has_price(self):
+        prompt = _LONG_PROMPT + " available now for $99 only"
+        self.assertIsNone(scheduler.img_gate_reason(
+            self._plan(prompt), self._case("$99"), 0))
+
+    def test_reject_all_empty_refs_with_candidates(self):
+        reason = scheduler.img_gate_reason(
+            self._plan(_LONG_PROMPT, ref=[]), self._case("$99"), 3)
+        self.assertIsNotNone(reason)
+        self.assertIn("ref=[]", reason)
+
+    def test_reject_non_dict_plan(self):
+        self.assertIn("no plan", scheduler.img_gate_reason(None, self._case()))
+
+    def test_env_toggle(self):
+        with mock.patch.dict(os.environ, {"IMG_GATE": "0"}):
+            self.assertFalse(scheduler._img_gate_enabled())
+        with mock.patch.dict(os.environ, {"IMG_GATE": "1"}):
+            self.assertTrue(scheduler._img_gate_enabled())
+
+
+# ---------------------------------------------------------------------------
+# B1 Fix #4  relevance hard gate
+# ---------------------------------------------------------------------------
+class TestRelevanceGate(unittest.TestCase):
+    @staticmethod
+    def _img(td: str) -> str:
+        p = os.path.join(td, "a.png")
+        with open(p, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+        return p
+
+    def test_low_relevance_fails_high_and_mid_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            rec = {"images": [self._img(td)]}
+            self.assertFalse(scheduler.plan_relevance_pass(
+                lambda c, p: {"label": "低相关"}, {}, rec))
+            self.assertTrue(scheduler.plan_relevance_pass(
+                lambda c, p: {"label": "高相关"}, {}, rec))
+            self.assertTrue(scheduler.plan_relevance_pass(
+                lambda c, p: {"label": "中相关"}, {}, rec))
+
+    def test_model_error_and_exception_count_as_pass(self):
+        with tempfile.TemporaryDirectory() as td:
+            rec = {"images": [self._img(td)]}
+            self.assertTrue(scheduler.plan_relevance_pass(
+                lambda c, p: {"error": "model down"}, {}, rec))
+
+            def _boom(c, p):
+                raise RuntimeError("clip exploded")
+
+            self.assertTrue(scheduler.plan_relevance_pass(_boom, {}, rec))
+
+    def test_no_renderable_image_counts_as_pass(self):
+        rec = {"images": ["/nonexistent/x.png"]}
+        self.assertTrue(scheduler.plan_relevance_pass(
+            lambda c, p: {"label": "低相关"}, {}, rec))
+
+    def test_env_toggle(self):
+        with mock.patch.dict(os.environ, {"IMG_REL_GATE": "0"}):
+            self.assertFalse(scheduler._img_rel_gate_enabled())
+        with mock.patch.dict(os.environ, {"IMG_REL_GATE": "1"}):
+            self.assertTrue(scheduler._img_rel_gate_enabled())
+
+    def test_low_relevance_plan_is_capped_just_above_floor(self):
+        # Both plans render and score 5.0; the second is 低相关 -> floored at
+        # group_floor + 0.5 so it can never outrank the legit plan.
+        labels = iter([{"label": "高相关"}, {"label": "低相关"}])
+        fake_rel = lambda c, p: next(labels)  # noqa: E731
+        bundle = _bundle([_long_plan_text(), _long_plan_text()])
+        env = {"IMG_GATE": "0", "IMG_REL_GATE": "1"}
+        with tempfile.TemporaryDirectory() as td:
+            engine = rollout_mod.RolloutEngine(
+                flux=None, flux_clients=[_GenFlux()],
+                rollout_root=os.path.join(td, "rollout"))
+            trainer = _FakeTrainer(engine)
+            trainer.out_dir = td
+            with mock.patch.dict(os.environ, env, clear=False), \
+                    mock.patch.object(rollout_mod.score_carousel, "score_ctr",
+                                      _ctr_score(5.0)), \
+                    mock.patch.object(scheduler, "_relevance_fn",
+                                      return_value=fake_rel), \
+                    mock.patch.object(scheduler, "_sample_group",
+                                      return_value=([bundle], 0.0)):
+                st = scheduler.run_step(
+                    trainer, [{"carousel_id": "c1"}], step=0, group_size=2,
+                    imgs_per_plan=1, overlap=False, case_batch=1)
+        self.assertEqual(st["rewards"], [5.0, 3.5])
+        self.assertEqual(st["rel_reject_n"], 1)
+
+
+# ---------------------------------------------------------------------------
+# B1 Fix #5  PLAN_MAX_IMGS cap (default 2, env restores 3)
+# ---------------------------------------------------------------------------
+class TestPlanMaxImgs(unittest.TestCase):
+    @staticmethod
+    def _three_img_obj() -> dict:
+        return {"plan": "中文计划",
+                "imgs": {f"img{i}": {"prompt": "a red car", "ref": []}
+                         for i in (1, 2, 3)}}
+
+    def test_default_cap_is_two(self):
+        self.assertEqual(planner.MAX_IMGS, 2)
+        self.assertIn("img1, img2", planner.SYSTEM_PROMPT)
+        self.assertNotIn("img3", planner.SYSTEM_PROMPT)
+
+    def test_validate_plan_rejects_three_images(self):
+        plan, errs = planner.validate_plan(self._three_img_obj(), [])
+        self.assertIsNone(plan)
+        self.assertTrue(any("at most 2 images" in e for e in errs), errs)
+
+    def test_env_restores_three_images(self):
+        import importlib
+        with mock.patch.dict(os.environ, {"PLAN_MAX_IMGS": "3"}, clear=False):
+            m = importlib.reload(planner)
+            try:
+                self.assertEqual(m.MAX_IMGS, 3)
+                self.assertIn("img3", m.SYSTEM_PROMPT)
+                plan, errs = m.validate_plan(self._three_img_obj(), [])
+                self.assertIsNotNone(plan, errs)
+                self.assertEqual(sorted(plan["imgs"]),
+                                 ["img1", "img2", "img3"])
+            finally:
+                os.environ.pop("PLAN_MAX_IMGS", None)
+                importlib.reload(m)
+        self.assertEqual(planner.MAX_IMGS, 2)
 
 
 if __name__ == "__main__":

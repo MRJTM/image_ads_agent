@@ -13,7 +13,7 @@ import numpy as np
 
 LEVELS = ["不相关", "低相关", "中相关", "高相关"]
 BASE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__))))), "data/carousel_reward/20261001_20261030_feed")
+    os.path.abspath(__file__))))), "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 
 
 def load(path):

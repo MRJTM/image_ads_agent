@@ -86,13 +86,13 @@ class TestParsePlan(unittest.TestCase):
     def test_empty_plan_is_a_parse_failure(self):
         """'plan': '' is NOT an ok-with-empty-plan: the whole plan is rejected.
 
-        validate_plan() appends 'plan must be a non-empty Chinese string' to
+        validate_plan() appends 'plan must be a non-empty string (write it in Chinese)' to
         errs and then, because errs is non-empty, returns (None, errs).
         """
         text = json.dumps({"plan": "", "imgs": {"img1": {"prompt": "p", "ref": []}}})
         plan, errs = self.parse(text)
         self.assertIsNone(plan)
-        self.assertEqual(errs, ["plan must be a non-empty Chinese string"])
+        self.assertEqual(errs, ["plan must be a non-empty string (write it in Chinese)"])
 
     def test_missing_imgs_field_rejected(self):
         plan, errs = self.parse(json.dumps({"plan": "只有计划"}))
@@ -104,7 +104,7 @@ class TestParsePlan(unittest.TestCase):
         text = json.dumps({"imgs": {"img1": {"prompt": "p", "ref": []}}})
         plan, errs = self.parse(text)
         self.assertIsNone(plan)
-        self.assertEqual(errs, ["plan must be a non-empty Chinese string"])
+        self.assertEqual(errs, ["plan must be a non-empty string (write it in Chinese)"])
 
     def test_pure_text_not_json(self):
         plan, errs = self.parse("I cannot help with that request.")
@@ -140,7 +140,7 @@ class TestParsePlan(unittest.TestCase):
         text = '{"plan":"x","imgs":{"img1":{"prompt":"p1","ref":["R0"]}}'
         plan, errs = self.parse(text)
         self.assertIsNone(plan)
-        self.assertEqual(errs, ["plan must be a non-empty Chinese string",
+        self.assertEqual(errs, ["plan must be a non-empty string (write it in Chinese)",
                                 "imgs must be a non-empty object keyed img1..imgN"])
 
     def test_unknown_ref_id_rejects_whole_plan(self):
@@ -526,6 +526,21 @@ class TestRunStepImageMode(RunStepHarness):
     not change -- these assertions were stale against it before this task
     even started (confirmed on a clean checkout); update them to match the
     real floor instead of the old pre-IMG_FAIL_REWARD value."""
+
+    def setUp(self):
+        super().setUp()
+        # B1 Fix #2/#3/#4: image mode now applies a group-dynamic floor plus a
+        # pre-render gate and a relevance gate.  These fixtures document the
+        # older *static* IMG_FAIL_REWARD floor with 2-word "prompt 1" plans
+        # (which the gate would reject), so roll all three back here; the new
+        # behaviour has its own tests in test_imgctr_p0.
+        for k, v in (("IMG_DYN_FLOOR", "0"), ("IMG_GATE", "0"),
+                     ("IMG_REL_GATE", "0")):
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(
+                lambda k=k, old=old: (os.environ.pop(k, None) if old is None
+                                      else os.environ.__setitem__(k, old)))
 
     def test_parse_fail_reward_is_img_fail_reward_not_zero(self):
         rollout = FakeRollout(plan_rm=None, image_reward=1.25)

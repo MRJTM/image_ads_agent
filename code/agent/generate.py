@@ -12,8 +12,8 @@ Models:
 
 Env overrides:
   KLEIN_DIR          default /mnt/local/localcache00/klein if present,
-                     else $M/models/Flux/flux-3-image-klein
-  FLUX2_DEV_DIR      default $M/models/Flux/FLUX.2-dev
+                     else $M/tmp/models/black-forest-labs/flux-3-image-klein
+  FLUX2_DEV_DIR      default $M/tmp/models/black-forest-labs/FLUX.2-dev
   FLUX2_DEVICE_MAP   e.g. "balanced" (2 GPUs) or "cuda" (single GPU)
   FLUX2_MAX_MEMORY   e.g. "70GiB" (only with device_map=auto)
   CUDA_VISIBLE_DEVICES  card selection (single-card default: 0)
@@ -61,13 +61,13 @@ def resolve_model_dir(model: str) -> str:
         p = _first_existing(
             os.environ.get("KLEIN_DIR"),
             "/mnt/local/localcache00/klein",
-            os.path.join(REPO_ROOT, "models/Flux/flux-3-image-klein"),
+            os.path.join(REPO_ROOT, "tmp/models/black-forest-labs/flux-3-image-klein"),
         )
     elif model == "flux-2-dev":
         p = _first_existing(
             os.environ.get("FLUX2_DEV_DIR"),
             "/mnt/local/localcache00/flux2dev",
-            os.path.join(REPO_ROOT, "models/Flux/FLUX.2-dev"),
+            os.path.join(REPO_ROOT, "tmp/models/black-forest-labs/FLUX.2-dev"),
         )
     else:
         raise ValueError(f"unknown gen model {model!r} (expected flux-3-klein or flux-2-dev)")

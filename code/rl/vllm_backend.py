@@ -83,6 +83,32 @@ def global_sweep_enabled() -> bool:
     return env_flag("VLLM_GLOBAL_SWEEP", "1")
 
 
+class VllmIntegrityError(RuntimeError):
+    """vLLM returned data that breaks the old/new logprob pairing.
+
+    ``rl_fatal`` makes scheduler._sample_one / val_eval re-raise it instead of
+    turning it into a per-case sample_error (which would blacklist a healthy
+    case and keep training on mis-paired ratios).
+    """
+
+    rl_fatal = True
+
+
+def strict_integrity() -> bool:
+    """VLLM_STRICT: prompt mismatch / truncated logprobs / missing token ids
+    stop the run, and the prompt is checked on every request.
+
+    round3 P1-C/D: default ``auto`` = on for the image line only
+    (``RL_REWARD_PATH=image``, exported by run_debug.main); the plan-ctr line
+    (``RL_REWARD_PATH=plan_rm``, or unset) keeps the old warn-and-count,
+    first-request-only behaviour.  ``VLLM_STRICT=1``/``0`` forces either way.
+    """
+    raw = str(os.environ.get("VLLM_STRICT", "auto")).strip().lower()
+    if raw in ("", "auto"):
+        return str(os.environ.get("RL_REWARD_PATH", "")).strip().lower() == "image"
+    return raw not in _FALSY
+
+
 # ---------------------------------------------------------------------------
 # Engine lifecycle (always through the guarded launcher)
 # ---------------------------------------------------------------------------
@@ -340,7 +366,12 @@ class VllmRollout:
         self._ctr_lock = threading.Lock()
         self.counters: Dict[str, int] = {"logprob_truncated": 0,
                                          "no_token_ids": 0,
+                                         "prompt_mismatch": 0,
                                          "requests": 0}
+        # 20261201: first integrity violation (VLLM_STRICT=1) is latched so
+        # every later request re-raises it; a retry / async-fallback path can
+        # never quietly resume on a broken engine.
+        self.integrity_error: Optional[str] = None
         self.guard = VllmGuard(
             device=_cuda_index(gpu_id), port=port, guard_script=guard_script,
             gpu_util=gpu_util, max_seconds=max_seconds, log_dir=log_dir,
@@ -355,6 +386,19 @@ class VllmRollout:
     def counters_snapshot(self) -> Dict[str, int]:
         with self._ctr_lock:
             return dict(self.counters)
+
+    def integrity_violation(self, kind: str, detail: str) -> None:
+        """Count one integrity violation; raise (and latch) when strict."""
+        self._bump(kind)
+        msg = f"[vllm] {kind.upper()} {detail}"
+        log(msg)
+        if strict_integrity():
+            with self._ctr_lock:
+                if self.integrity_error is None:
+                    self.integrity_error = msg
+            raise VllmIntegrityError(
+                msg + " (VLLM_STRICT=1: stopping; old/new logprob pairing "
+                "is broken)")
 
     @property
     def enforce_eager(self) -> bool:
@@ -529,6 +573,9 @@ class VllmRollout:
         if self.prompt_builder is None:
             raise ValueError("VllmRollout needs prompt_builder="
                              "Policy.build_prompt before sampling")
+        if self.integrity_error is not None and strict_integrity():
+            raise VllmIntegrityError(
+                "earlier integrity violation: " + self.integrity_error)
         messages, images, candidates = self.prompt_builder(case)
         payload: Dict[str, Any] = {
             "model": self.model_name,
@@ -563,8 +610,10 @@ class VllmRollout:
             if ids is None:
                 # Old server: no ids.  Ratios need token ids, so degrade
                 # loudly instead of silently pairing the wrong tokens.
-                log("[vllm] WARN choice without token_ids; text-only sample")
-                self._bump("no_token_ids")
+                self.integrity_violation(
+                    "no_token_ids",
+                    f"case={case.get('carousel_id')} choice without "
+                    "token_ids; text-only sample")
                 ids = []
                 lps: List[float] = []
             else:
@@ -572,9 +621,10 @@ class VllmRollout:
                 lps = [float(x.get("logprob", 0.0)) for x in lp_content]
                 if len(lps) != len(ids):
                     n = min(len(lps), len(ids))
-                    log(f"[vllm] WARN logprob/token mismatch "
-                        f"{len(lps)} vs {len(ids)}; truncating to {n}")
-                    self._bump("logprob_truncated")
+                    self.integrity_violation(
+                        "logprob_truncated",
+                        f"case={case.get('carousel_id')} logprob/token "
+                        f"mismatch {len(lps)} vs {len(ids)}; truncating to {n}")
                     ids, lps = ids[:n], lps[:n]
             samples.append({
                 "index": int(ch.get("index", len(samples))),
@@ -619,6 +669,15 @@ class VllmPolicy:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._policy, name)
 
+    def _prompt_violation(self, kind: str, detail: str) -> None:
+        fn = getattr(self._rollout, "integrity_violation", None)
+        if callable(fn):
+            fn(kind, detail)  # raises under VLLM_STRICT=1
+        else:
+            log(f"[vllm] {kind.upper()} {detail}")
+            if strict_integrity():
+                raise VllmIntegrityError(f"[vllm] {kind.upper()} {detail}")
+
     def sample(self, case: Dict[str, Any], group_size: int = 4,
                temperature: float = 1.0, top_p: float = 0.95,
                seed: Optional[int] = None,
@@ -631,13 +690,20 @@ class VllmPolicy:
             inputs = self._policy.encode(res["messages"], res["images"])
         hf_len = int(inputs["input_ids"].shape[1])
         vllm_len = res.get("prompt_len")
-        if not self._prompt_checked and vllm_len:
+        # 20261201: checked on EVERY request (it is a cheap list compare), not
+        # only the first one; under VLLM_STRICT=1 (default) any mismatch stops
+        # the run via VllmIntegrityError.  VLLM_STRICT=0 keeps the old
+        # first-request-only warning.
+        strict = strict_integrity()
+        if vllm_len and (strict or not self._prompt_checked):
+            first = not self._prompt_checked
             self._prompt_checked = True
             if int(vllm_len) != hf_len:
-                log(f"[vllm] PROMPT_MISMATCH hf={hf_len} vllm={vllm_len} "
-                    f"case={res.get('case_id')} -- reward/logprob pairing "
-                    f"is suspect")
-            else:
+                self._prompt_violation(
+                    "prompt_mismatch",
+                    f"hf={hf_len} vllm={vllm_len} case={res.get('case_id')} "
+                    f"-- reward/logprob pairing is suspect")
+            elif first:
                 per_sample = [len(s["ids"]) for s in res["samples"]]
                 log(f"[vllm] PROMPT_MATCH tokens={hf_len} "
                     f"completion_tokens={per_sample}")
@@ -648,8 +714,10 @@ class VllmPolicy:
                 diff = [i for i in range(n) if int(ids[i]) != int(hf_ids[i])]
                 if diff:
                     i = diff[0]
-                    log(f"[vllm] PROMPT_ID_DIFF at {i} "
-                        f"vllm={ids[i]} hf={hf_ids[i]} ({len(diff)}/{n} differ)")
+                    self._prompt_violation(
+                        "prompt_id_diff",
+                        f"at {i} vllm={ids[i]} hf={hf_ids[i]} "
+                        f"({len(diff)}/{n} differ) case={res.get('case_id')}")
         samples = [{
             "index": int(s.get("index", i)),
             "text": s["text"],

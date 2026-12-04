@@ -211,7 +211,8 @@ class CaseLossInputsGuardTest(unittest.TestCase):
         # Same key set as a normal return (grpo.py's final `return {...}`).
         self.assertEqual(set(res.keys()),
                          {"loss", "advantages", "ratio_mean", "tokens",
-                          "skipped", "logprob_seconds"})
+                          "skipped", "nonfinite_terms", "logprob_seconds",
+                          "mismatch_kl", "tis_clip_frac", "tis_tokens"})
 
     def test_bundle_without_inputs_key_does_not_raise(self):
         """The exact scheduler._sample_group() poison-case shape: no

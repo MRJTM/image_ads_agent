@@ -25,16 +25,16 @@ import torch
 from PIL import Image
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
 CASES = os.path.join(BASE, "cases.json")
 OUT = os.path.join(BASE, "outputs")
 RESULTS = os.path.join(BASE, "local_results.json")
 MODEL_DIRS = {
-    "qwen-image-2.1": os.path.join(REPO_ROOT, "models/Qwen/Qwen-Image-2.1"),
-    "qwen-image-edit": os.path.join(REPO_ROOT, "models/Qwen/Qwen-Image-Edit-2511"),
+    "qwen-image-2.1": os.path.join(REPO_ROOT, "tmp/models/Qwen/Qwen-Image-2.1"),
+    "qwen-image-edit": os.path.join(REPO_ROOT, "tmp/models/Qwen/Qwen-Image-Edit-2511"),
     "flux-2-dev": os.environ.get("FLUX2_DEV_DIR")
-    or os.path.join(REPO_ROOT, "models/Flux/FLUX.2-dev"),
-    "flux-3-klein": os.path.join(REPO_ROOT, "models/Flux/flux-3-image-klein"),
+    or os.path.join(REPO_ROOT, "tmp/models/black-forest-labs/FLUX.2-dev"),
+    "flux-3-klein": os.path.join(REPO_ROOT, "tmp/models/black-forest-labs/flux-3-image-klein"),
 }
 WIDTH, HEIGHT = 768, 1344  # 9:16, divisible by 32
 

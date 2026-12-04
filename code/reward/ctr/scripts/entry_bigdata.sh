@@ -75,7 +75,7 @@ PYTHONPATH=$SIGDIR CTR_CLIP_MODEL=google/siglip-base-patch16-224 \
         >> "$RD/encode_siglip.txt" 2>&1
 echo "$(date -u +%T) [siglip] encode exit=$?" >> "$PLOG"
 
-BIG=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+BIG=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
 echo "$(date -u +%T) [big] prepare images/features" >> "$PLOG"
 CTR_CLIP_MODEL=openai/clip-vit-large-patch14 \
   "$PY" "$C/prepare_data.py" --pairs-csv "$BIG" --skip-fetch --workers 16 \

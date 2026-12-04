@@ -50,8 +50,8 @@ if [ "${HEARTBEAT:-1}" = "1" ]; then
     bash "$M/code/reward/ctr/scripts/start_gpu_heartbeat.sh" 1 "$RD" || true
 fi
 
-QWEN_MODEL=${QWEN_MODEL:-/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/SD/Qwen3-VL-8B-Instruct}
-OUT_DIR=${OUT_DIR:-$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen1280}
+QWEN_MODEL=${QWEN_MODEL:-/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3-VL-8B-Instruct}
+OUT_DIR=${OUT_DIR:-$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/qwen1280}
 mkdir -p "$OUT_DIR"
 
 # Optional node-local copy: NAS single-stream reads are slow on some workers.

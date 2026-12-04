@@ -36,7 +36,7 @@ def resolve_run(name):
                    if "_eval_" not in os.path.basename(p)
                    and os.path.exists(os.path.join(p, "settings.json")))
     return cands[-1] if cands else None
-FEED = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 
 
 def main():

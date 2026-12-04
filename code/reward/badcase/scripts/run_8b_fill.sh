@@ -9,9 +9,9 @@ set -u
 M=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
 mkdir -p "$M/tmp/logs"
 PY=${BADCASE_PY:-/mnt/bn/genai-global-apply-ml/zhijie/envs/unifiedreward/bin/python}
-SRC=/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/SD/Qwen3-VL-8B-Instruct
+SRC=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/Qwen/Qwen3-VL-8B-Instruct
 LOCAL_MODEL=/mnt/local/localcache00/qwen8b
-B=$M/data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval
+B=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval
 
 export LD_LIBRARY_PATH=/mnt/local/localcache00/nvlib535:${LD_LIBRARY_PATH:-}
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false

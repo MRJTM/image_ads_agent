@@ -25,7 +25,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-FEED_DIR = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed")
+FEED_DIR = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
 DEFAULT_PAIRS = os.path.join(FEED_DIR, "feed_pairs_all_v2.csv")
 CAROUSELS_JSON = os.path.join(FEED_DIR, "carousel_info", "carousels.json")
 CAROUSEL_URLS_VALID = os.path.join(FEED_DIR, "carousel_info", "carousel_image_urls.json.valid.json")
@@ -42,7 +42,7 @@ DROP_PARAMS = {
 
 
 def normalize_url(u):
-    """与 data_process/parse_landing_pages.py 保持一致。"""
+    """与 code/data_process/parse_landing_pages.py 保持一致。"""
     u = (u or "").strip()
     if not u:
         return ""

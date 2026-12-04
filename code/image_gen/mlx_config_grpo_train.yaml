@@ -62,7 +62,7 @@ jobRunParams:
     CASES: "4"                      # 由提交者覆盖（4=冒烟；"0"=全量 100 case=1 epoch）
     MAX_STEPS: "2"                  # 由提交者覆盖（epoch 留空则按覆盖数自动推导）
     CASES_PER_STEP: "0"             # 0=自动（epoch 默认 4 cases/step）
-    CASES_FILE: data/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
+    CASES_FILE: tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/cases.json
 
     # --- GRPO ------------------------------------------------------------
     GROUP_SIZE: "4"

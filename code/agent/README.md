@@ -16,7 +16,7 @@ LLM 规划 1~3 张图的 prompt/参考图 → FLUX 出图 → 三路 reward 打�
 
 ## 产物
 ```
-data/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline/<run>/
+tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/agent_baseline/<run>/
 ├── <cid>.json            # 契约 JSON：plan + 每图 prompt/ref/ref_paths/image/ok/error + rewards + status
 ├── <cid>/img1.png ...    # 每 case 1~3 张
 ├── plans/<cid>.json      # 规划缓存（API 结果，先落这个，规划阶段被杀不用重跑 LLM）
@@ -73,8 +73,8 @@ CUDA_VISIBLE_DEVICES=0,1 python3 code/agent/run_baseline.py \
 | `AGENT_FALLBACK_MODEL` | `deepseek-flash` | 主模型全失败后的备用模型 |
 | `AGENT_TEMPERATURE` | `0.3` | |
 | `AGENT_MAX_TOKENS` | `4096` | 含 reasoning tokens |
-| `KLEIN_DIR` | `/mnt/local/localcache00/klein` → `$M/models/Flux/flux-3-image-klein` | 权重 |
-| `FLUX2_DEV_DIR` | `/mnt/local/localcache00/flux2dev` → `$M/models/Flux/FLUX.2-dev` | 权重 |
+| `KLEIN_DIR` | `/mnt/local/localcache00/klein` → `$M/tmp/models/black-forest-labs/flux-3-image-klein` | 权重 |
+| `FLUX2_DEV_DIR` | `/mnt/local/localcache00/flux2dev` → `$M/tmp/models/black-forest-labs/FLUX.2-dev` | 权重 |
 | `FLUX2_DEVICE_MAP` | 空 | `balanced` / `cuda` / `auto`；空=单卡预计算 embeds |
 | `FLUX2_MAX_MEMORY` | 空 | 仅 `device_map=auto` 时用，如 `70GiB` |
 | `CUDA_VISIBLE_DEVICES` | `0`（worker 脚本） | 单卡出图 |

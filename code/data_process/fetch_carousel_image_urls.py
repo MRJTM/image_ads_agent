@@ -14,10 +14,10 @@
   - feed_pairs_all_v2_with_img_url.csv : 原 CSV + image_urls_a / image_urls_b
 
 用法:
-  python3 data_process/fetch_carousel_image_urls.py \
-      --pairs-csv data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2.csv \
-      --out-json  data/carousel_reward/20261001_20261030_feed/carousel_info/carousel_image_urls.json \
-      --out-csv   data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+  python3 code/data_process/fetch_carousel_image_urls.py \
+      --pairs-csv tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2.csv \
+      --out-json  tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousel_image_urls.json \
+      --out-csv   tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
 """
 
 import argparse

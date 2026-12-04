@@ -64,7 +64,7 @@ if [ -n "${PORT:-}" ]; then
 fi
 
 export NCCL_NET_PLUGIN=none
-export HF_HOME=/mnt/bn/genai-global-apply-ml/zhijie/checkpoints/.hf_home
+export HF_HOME=/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/models/.hf_home
 export TRANSFORMERS_OFFLINE=1
 export HF_HUB_OFFLINE=1
 export TOKENIZERS_PARALLELISM=false

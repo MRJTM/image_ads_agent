@@ -42,7 +42,7 @@ import planner as planner_mod  # noqa: E402
 import score as score_mod  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-BASE = os.path.join(REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
 DEFAULT_CASES = os.path.join(BASE, "cases.json")
 AGENT_BASE = os.path.join(BASE, "agent_baseline")
 

@@ -6,13 +6,13 @@ want one record per carousel, keyed by the carousel id (aweme id), with all
 carousel-level attributes and the image URLs.
 
 Usage:
-  python3 data_process/build_carousel_json.py
-  python3 data_process/build_carousel_json.py --include-daily
-  python3 data_process/build_carousel_json.py --include-observations
+  python3 code/data_process/build_carousel_json.py
+  python3 code/data_process/build_carousel_json.py --include-daily
+  python3 code/data_process/build_carousel_json.py --include-observations
 
 Outputs:
-  data/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json
-  data/carousel_reward/20261001_20261030_feed/carousel_info/carousels_meta.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels_meta.json
 """
 import argparse
 import csv
@@ -23,10 +23,10 @@ from datetime import datetime
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_CSV = os.path.join(
-    REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv"
+    REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv"
 )
 DEFAULT_OUT = os.path.join(
-    REPO_ROOT, "data/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json"
+    REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json"
 )
 
 # side-column -> output key (all carousel-level attributes from the CSV)

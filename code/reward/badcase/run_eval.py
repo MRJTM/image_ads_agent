@@ -13,7 +13,7 @@ Examples:
   python code/reward/badcase/run_eval.py --backend qwen
 
 Outputs (default):
-  data/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/<backend>.json
+  tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/badcase_eval/<backend>.json
   .../<backend>.jsonl        # append-only, used for resume
 """
 
@@ -32,7 +32,7 @@ from pathlib import Path
 from backends import make_backend
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-IMAGE_GEN_BASE = REPO_ROOT / "data/carousel_reward/20261001_20261030_feed/image_gen_baseline"
+IMAGE_GEN_BASE = REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline"
 CASES_JSON = IMAGE_GEN_BASE / "cases.json"
 OUTPUTS_DIR = IMAGE_GEN_BASE / "outputs"
 DEFAULT_OUT_DIR = IMAGE_GEN_BASE / "badcase_eval"

@@ -1,8 +1,8 @@
 #!/bin/bash
 # 离线抽取 CLIP 特征：只做特征，不训练。
 # 产物直接落到数据目录:
-#   data/carousel_reward/20261001_20261030_feed/embedding/vision_emb_l14.npz
-#   data/carousel_reward/20261001_20261030_feed/embedding/text_emb_l14.npz
+#   tmp/benchmark/carousel_reward/20261001_20261030_feed/embedding/vision_emb_l14.npz
+#   tmp/benchmark/carousel_reward/20261001_20261030_feed/embedding/text_emb_l14.npz
 set -x
 export PYTHONUNBUFFERED=1
 
@@ -49,8 +49,8 @@ if ! grep -q '^DIAG_OK$' "$PLOG" 2>/dev/null; then
   echo "diag FAILED" >> "$PLOG"; exit 0
 fi
 
-BIG=$M/data/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
-OUT=$M/data/carousel_reward/20261001_20261030_feed
+BIG=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_all_v2_with_img_url.csv
+OUT=$M/tmp/benchmark/carousel_reward/20261001_20261030_feed
 
 echo "$(date -u +%T) [feat] encoding missing awemes" >> "$PLOG"
 CTR_CLIP_MODEL=openai/clip-vit-large-patch14 \
@@ -66,7 +66,7 @@ ls -lh "$OUT/embedding/vision_emb_l14.npz" "$OUT/embedding/text_emb_l14.npz" >> 
 
 "$PY" - <<'PYSUM' >> "$PLOG" 2>&1
 import numpy as np, os
-out="/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/data/carousel_reward/20261001_20261030_feed"
+out="/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/carousel_reward/20261001_20261030_feed"
 for f in ("vision_emb_l14.npz","text_emb_l14.npz"):
     with np.load(os.path.join(out, "embedding", f)) as z:
         print(f, len(z.files))

@@ -1,0 +1,46 @@
+# ctr_rm_v5_img · 定案生产配置（SigLIP-so400m-384 + dual 读出，both 臂）
+#
+# 用法：
+#   python3 code/reward/ctr/train/train_ctr_rm_v5_img.py \
+#       --config code/reward/ctr/model/ctr_rm_v5_img_siglip_dual.yaml \
+#       --seeds 42 --device cuda --gpu 0 --out <run 目录>
+#   yaml 的顶层键只作为 argparse 默认值，命令行参数（--seeds / --gpu / --out / --steps 等）仍可覆盖。
+#
+# 定案依据见同目录 README.md：patch 系（v2/v3/patchcat/p8）在 test 内容档不显著、val 稳定掉分，
+# 最终结构 = SigLIP pooled + 无位置编码双路读出（cover/rest）+ 张数通道，不带 patch。
+
+# ---- 结构
+encoder: siglip384              # 定案底座；clipL14 / qwen3vlemb2b 仅用于对照
+vision_mode: dual               # 定案结构（VisionDual；实验期旧名 v1_nopos 为等价别名）
+                                # 视觉分支输出宽度固定 256（V5Config.vision_out，无 CLI 覆盖）
+
+# ---- 特征路径（视觉 pooled 默认路径：CLIP -> SigLIP）
+data_dir: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20260809_20261129_feed
+split_dir: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20260809_20261129_feed/train_val_test/20261208_image_ctr_reward_v5
+# SigLIP-so400m-384 pooled，键=aweme，值 (n, 1152) fp16；
+# 与 vision_emb_siglip384.npz 是同一 inode 的硬链接（350,196,380 B），任一路径等价
+vision_siglip_npz: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20260809_20261129_feed/feature/20261211_img_siglip384/vision_pooled.npz
+
+# ---- 数据 / 臂
+inputs: both                    # production 臂：图文都有；img 臂用 --inputs img 覆盖
+text: A+B
+ocr: "off"
+pair_type: both
+max_n: 8
+
+# ---- 训练 hp（与 batch 1–7 基线一致）
+steps: 9200
+eval_every: 200
+log_every: 200
+batch: 128
+lr: 0.0001
+wd: 0.1
+dropout: 0.05
+warmup: 0.05
+threads: 8
+eval_harness: "off"             # 筛选阶段关闭；3 seed 确认时才开 import 算 bootstrap CI
+
+# ---- 正则（定案结构只用这三项；patch 系才用 patch_dropout / query_dropout）
+vision_dropout: 0.05
+attn_dropout: 0.10
+drop_path: 0.10

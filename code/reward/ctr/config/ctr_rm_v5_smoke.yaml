@@ -1,0 +1,29 @@
+dataset:
+  inputs: [both]
+  pair_type: both
+
+model:
+  text: A+B
+  ocr: "off"
+  dropout: 0.3
+
+train:
+  seeds: [42]
+  steps: 2
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  clip: 5.0
+  warmup: 0.05
+  device: cuda
+  threads: 16
+
+eval:
+  eval_every: 1
+  log_every: 100
+  train_eval_pairs: 4000
+  eval_B: 200
+
+out:
+  tag: gpusmoke2
+  out: tmp/output/20261208_130531_ctr_v5_gpu_smoke

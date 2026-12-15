@@ -246,6 +246,135 @@
   .rollout-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #646a73; }
   .rollout-bar select { font-size: 12px; padding: 4px 8px; border: 1px solid #e5e6eb; border-radius: 6px; background: #fff; }
   .rollout-frame { width: 100%; height: calc(100vh - 190px); min-height: 640px; border: 1px solid #e5e6eb; border-radius: 8px; background: #f5f6f7; }
+
+  /* ---- Image CTR 训练数据 ---- */
+  .ic-note { background: #fffbe8; border: 1px solid #ffe9a8; color: #7a5a00; border-radius: 6px; padding: 7px 10px; font-size: 12px; margin-bottom: 10px; }
+  .ic-h { font-size: 14px; font-weight: 600; margin: 16px 0 8px; display: flex; align-items: baseline; gap: 8px; }
+  .ic-h .sub { font-size: 11px; color: #8f959e; font-weight: 400; }
+  .ic-stats { display: flex; flex-wrap: wrap; gap: 8px; }
+  .ic-stat { background: #fff; border: 1px solid #e5e6eb; border-radius: 6px; padding: 5px 10px; font-size: 11px; color: #646a73; }
+  .ic-stat b { font-size: 13px; color: #1f2329; margin-left: 4px; }
+  .ic-bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 6px 16px; background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .ic-bar { font-size: 11px; color: #41464d; }
+  .ic-bar .bh { display: flex; justify-content: space-between; gap: 8px; }
+  .ic-bar .bh .pct { color: #1f2329; font-weight: 600; }
+  .ic-bar .track { height: 7px; background: #f2f3f5; border-radius: 4px; overflow: hidden; margin-top: 3px; }
+  .ic-bar .fill { height: 100%; border-radius: 4px; background: #3370ff; }
+  .ic-bar.gI .fill { background: #3370ff; }
+  .ic-bar.gP .fill { background: #0d9a55; }
+  .ic-bar.gD .fill { background: #ff8800; }
+  .ic-bar.gE .fill { background: #7c4dff; }
+  .ic-bar.gO .fill { background: #00a3b4; }
+  .ic-bar .den { color: #a5aab1; font-size: 10px; }
+  .ic-tblwrap { background: #fff; border-radius: 8px; box-shadow: 0 1px 2px rgba(0,0,0,.05); overflow: auto; max-height: 720px; }
+  .ic-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .ic-table th { position: sticky; top: 0; z-index: 1; background: #f7f8fa; color: #646a73; font-weight: 600; text-align: left; padding: 7px 8px; border-bottom: 1px solid #e5e6eb; white-space: nowrap; }
+  .ic-table td { padding: 6px 8px; border-bottom: 1px solid #f0f1f3; vertical-align: top; }
+  .ic-table tr:hover td { background: #fafcff; }
+  .ic-table td.nm { font-weight: 600; white-space: nowrap; }
+  .ic-table td.meaning { color: #41464d; min-width: 260px; max-width: 460px; }
+  .ic-table td.path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: #646a73; max-width: 330px; word-break: break-all; }
+  .ic-table td.method { color: #4e5969; min-width: 210px; max-width: 330px; }
+  .ic-table td.demo { min-width: 195px; max-width: 300px; }
+  .ic-table td.dist { min-width: 250px; max-width: 340px; }
+  .ic-thsub { font-size: 10px; color: #a5aab1; font-weight: 400; margin-top: 2px; }
+  .ic-demo { font-size: 11px; color: #1f2329; line-height: 1.55; }
+  .ic-demo div { word-break: break-word; }
+  .ic-dcompact { font-size: 10.5px; color: #4e5969; line-height: 1.55; }
+  .ic-dcompact div { display: flex; gap: 6px; }
+  .ic-dcompact .k { color: #8f959e; flex: 0 0 auto; }
+  .ic-dcompact b { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; word-break: break-all; }
+  .ic-dist .ic-drow { margin-bottom: 3px; }
+  .ic-dist .dh { display: flex; justify-content: space-between; gap: 8px; font-size: 10.5px; color: #41464d; }
+  .ic-dist .dh .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 175px; }
+  .ic-dist .dh .n { color: #646a73; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .ic-dist .dtrack { height: 5px; background: #f2f3f5; border-radius: 3px; overflow: hidden; margin-top: 2px; }
+  .ic-dist .dfill { height: 100%; background: #3370ff; border-radius: 3px; }
+  .ic-dist .ic-drow.st .dh .v { color: #d25f00; font-style: italic; }
+  .ic-dist .ic-drow.st .dfill { background: #ffb65c; }
+  .ic-dist .ic-drow[data-other] .dfill { background: #a5aab1; }
+  .ic-dnote { font-size: 10px; color: #a5aab1; margin-top: 3px; }
+  .ic-foot { font-size: 10.5px; color: #8f959e; line-height: 1.65; margin: 6px 2px 0; }
+  .ic-cov { min-width: 110px; }
+  .ic-cov .num { font-size: 11px; color: #41464d; }
+  .ic-cov .track { height: 5px; background: #f2f3f5; border-radius: 3px; overflow: hidden; margin-top: 3px; }
+  .ic-cov .fill { height: 100%; background: #3370ff; }
+  .ic-cov.gP .fill { background: #0d9a55; }
+  .ic-cov.gD .fill { background: #ff8800; }
+  .ic-cov.gE .fill { background: #7c4dff; }
+  .ic-cov.gO .fill { background: #00a3b4; }
+  .ic-gbadge { display: inline-block; min-width: 18px; text-align: center; border-radius: 3px; padding: 0 4px; font-size: 10px; background: #f2f3f5; color: #646a73; }
+  .ic-gbadge.I { background: #eaf1ff; color: #3370ff; }
+  .ic-gbadge.P { background: #e8f7ee; color: #0d9a55; }
+  .ic-gbadge.D { background: #fff3e8; color: #d25f00; }
+  .ic-gbadge.E { background: #f3edff; color: #7c4dff; }
+  .ic-gbadge.O { background: #e6f8fa; color: #007f8c; }
+  .ic-case { background: #fff; border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .ic-chead { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; border-bottom: 1px dashed #e5e6eb; padding-bottom: 8px; margin-bottom: 10px; }
+  .ic-chead h3 { font-size: 14px; margin: 0; font-family: ui-monospace, monospace; }
+  .ic-cgrid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  @media (max-width: 1300px) { .ic-cgrid { grid-template-columns: 1fr; } }
+  .ic-imgs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+  .ic-imgs img { height: 185px; width: auto; border-radius: 4px; cursor: zoom-in; background: #e5e6eb; flex: 0 0 auto; }
+  .ic-imgs .ph { height: 185px; min-width: 96px; display: flex; align-items: center; justify-content: center; background: #f2f3f5; color: #8f959e; border-radius: 4px; font-size: 11px; }
+  .ic-plan { background: #fafbfc; border: 1px solid #e5e6eb; border-radius: 6px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; max-height: 230px; overflow: auto; line-height: 1.5; color: #1f2329; }
+  .ic-mini { font-size: 11px; color: #8f959e; margin-top: 4px; }
+  .ic-lblgroup { font-size: 12px; font-weight: 600; color: #646a73; margin: 10px 0 5px; }
+  .ic-labels { display: grid; grid-template-columns: repeat(auto-fill, minmax(235px, 1fr)); gap: 5px; }
+  .ic-lab { border: 1px solid #e5e6eb; border-radius: 4px; padding: 4px 6px; font-size: 11px; line-height: 1.4; background: #fff; }
+  .ic-lab .k { font-weight: 600; color: #1f2329; }
+  .ic-lab .v { color: #1f2329; word-break: break-word; }
+  .ic-lab .cf { color: #a5aab1; font-size: 10px; margin-left: 3px; }
+  .ic-lab .ev { color: #8f959e; font-size: 10px; margin-top: 2px; }
+  .ic-lab.unknown { border-style: dashed; background: #fffaf2; }
+  .ic-lab.unknown .v { color: #d25f00; font-style: italic; }
+  .ic-lab.notstated { border-style: dashed; background: #f7f8fa; }
+  .ic-lab.notstated .v { color: #86909c; font-style: italic; }
+  .ic-lab.na { border-style: dashed; background: #f7f8fa; }
+  .ic-lab.na .v { color: #a5aab1; font-style: italic; }
+  .ic-lab .tag { display: inline-block; font-size: 9.5px; padding: 0 4px; border-radius: 3px; margin-left: 3px; background: #fdecec; color: #d93026; }
+  .ic-lab .tag.n { background: #f2f3f5; color: #86909c; }
+  .ic-legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 10.5px; color: #646a73; margin: 0 0 6px; }
+  .ic-legend span { border-radius: 3px; padding: 1px 6px; border: 1px solid #e5e6eb; }
+  .ic-legend .ok { background: #fff; }
+  .ic-legend .unk { background: #fffaf2; border: 1px dashed #ffcf8b; color: #d25f00; }
+  .ic-legend .ns { background: #f7f8fa; border: 1px dashed #c9cdd4; color: #86909c; }
+  .ic-legend .na { background: #f7f8fa; border: 1px dashed #c9cdd4; color: #a5aab1; text-decoration: line-through; }
+  .ic-mask { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 6px; }
+  .ic-mask span { font-size: 10px; padding: 1px 4px; border-radius: 3px; background: #e8f7ee; color: #0d9a55; }
+  .ic-mask span.off { background: #f2f3f5; color: #a5aab1; text-decoration: line-through; }
+  .ic-dims details { margin-top: 5px; }
+  .ic-dims summary { cursor: pointer; font-size: 11px; color: #4e5969; }
+  .ic-dimrow { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10.5px; color: #4e5969; word-break: break-all; margin: 2px 0 0 12px; }
+  .ic-pair { border: 1px solid #e5e6eb; border-radius: 6px; padding: 8px 10px; }
+  .ic-pairgrid { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; align-items: start; }
+  .ic-pairgrid img { width: 100%; border-radius: 4px; cursor: zoom-in; background: #e5e6eb; }
+  .ic-pairgrid .ph { width: 100%; aspect-ratio: 3 / 4; display: flex; align-items: center; justify-content: center; background: #f2f3f5; color: #8f959e; border-radius: 4px; font-size: 10px; text-align: center; }
+  .ic-pair table { border-collapse: collapse; font-size: 11.5px; width: 100%; }
+  .ic-pair th, .ic-pair td { border-bottom: 1px solid #f0f1f3; padding: 3px 5px; text-align: left; }
+  .ic-pair th { color: #8f959e; font-weight: 500; }
+  .ic-y { margin-top: 6px; background: #f7f8fa; border-radius: 4px; padding: 5px 7px; font-size: 11px; color: #41464d; }
+  .ic-emb { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 6px; margin-top: 8px; }
+  .ic-embcard { border: 1px solid #e5e6eb; border-radius: 5px; padding: 5px 7px; font-size: 11px; }
+  .ic-embcard .t { font-weight: 600; margin-bottom: 2px; }
+  .ic-embcard .m { font-family: ui-monospace, monospace; font-size: 10.5px; color: #4e5969; word-break: break-all; }
+  .ic-pipewrap { background: #fff; border-radius: 8px; padding: 10px 12px; box-shadow: 0 1px 2px rgba(0,0,0,.05); }
+  .ic-pipe { display: grid; grid-template-columns: repeat(6, minmax(225px, 1fr)); gap: 10px; overflow-x: auto; padding-bottom: 6px; }
+  .ic-pcol { min-width: 225px; }
+  .ic-pcol h4 { font-size: 12px; margin: 0 0 6px; color: #1f2329; }
+  .ic-stage { border-radius: 6px; padding: 6px 7px; font-size: 10.5px; line-height: 1.45; word-break: break-word; }
+  .ic-stage .st { font-weight: 600; font-size: 10px; letter-spacing: .04em; text-transform: uppercase; display: block; margin-bottom: 2px; }
+  .ic-stage.in { background: #eef4ff; border: 1px solid #cfdcff; }
+  .ic-stage.in .st { color: #3370ff; }
+  .ic-stage.proc { background: #f6f0ff; border: 1px solid #e0d2ff; }
+  .ic-stage.proc .st { color: #7c4dff; }
+  .ic-stage.out { background: #eefaf2; border: 1px solid #c9ecd8; }
+  .ic-stage.out .st { color: #0d9a55; }
+  .ic-stage .m { font-family: ui-monospace, monospace; font-size: 10px; color: #4e5969; }
+  .ic-arrow { text-align: center; color: #a5aab1; font-size: 13px; line-height: 1; margin: 3px 0; }
+  .ic-thumb { width: 100%; max-height: 78px; object-fit: cover; border-radius: 3px; display: block; }
+  .ic-lines { margin-top: 3px; color: #4e5969; }
+  .ic-lines div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
 </head>
 <body>
@@ -265,6 +394,7 @@
     <span class="subtab" data-tab="rel_test">相关性测试结果</span>
     <span class="subtab" data-tab="gen_compare">单图生成对比</span>
     <span class="subtab" data-tab="agent_gen">初步生成效果</span>
+    <span class="subtab" data-tab="img_ctr">Image CTR 训练数据</span>
     <span class="subtab" data-tab="rollout_group">rollout group</span>
   </div>
 </header>
@@ -306,6 +436,7 @@ const state = {
   agent: { rows: [], runs: [], run: null, selected: [], per_run: {}, total: 0, done: 0,
            status_counts: {}, loaded: false, q: '' },
   rollout: { runs: [], run: null, loaded: false },
+  imgctr: { summary: null, cases: null, loaded: false, loading: false, err: null },
 };
 
 function fmtCtr(v) { return v == null ? '—' : (v * 100).toFixed(2) + '%'; }
@@ -1029,7 +1160,7 @@ function renderRollout() {
   const cards = document.getElementById('cards');
   const runs = state.rollout.runs || [];
   if (!runs.length) {
-    cards.innerHTML = '<div class="empty">还没有 rollout 可视化产物：先跑 code/rl/viz/build_viz.py --run-dir outputs/rl/&lt;run&gt;/&lt;sub&gt;</div>';
+    cards.innerHTML = '<div class="empty">还没有 rollout 可视化产物：先跑 code/rl/viz/build_viz.py --run-dir tmp/output/rl/&lt;run&gt;/&lt;sub&gt;</div>';
     return;
   }
   const cur = state.rollout.run || runs[0].run;
@@ -1040,7 +1171,7 @@ function renderRollout() {
     <div class="rollout-bar">
       <label for="rolloutRunSel">run</label>
       <select id="rolloutRunSel">${opts}</select>
-      <span>数据源：outputs/rl/&lt;run&gt;/viz/viz_manifest.json（每个 group = 同一网站+query 的一次采样）</span>
+      <span>数据源：tmp/output/rl/&lt;run&gt;/viz/viz_manifest.json（每个 group = 同一网站+query 的一次采样）</span>
     </div>
     <iframe class="rollout-frame" src="/rollout_viz/${encodeURIComponent(cur)}/index.html" loading="lazy"></iframe>
   </div>`;
@@ -1066,6 +1197,348 @@ async function loadRollout(force) {
     return;
   }
   if (state.tab === 'rollout_group') renderRollout();
+}
+
+/* ---------------- Image CTR 训练数据 ---------------- */
+function icPct(v) { return (v === null || v === undefined) ? '—' : (v * 100).toFixed(2) + '%'; }
+function icGC(g) {
+  if (g === 'I' || g === 'P' || g === 'D') return 'g' + g;
+  if (g === 'ocr' || g === 'url_parse' || g === 'urlparse') return 'gO';
+  return 'gE';
+}
+function icBadge(g) {
+  if (g === 'I' || g === 'P' || g === 'D') return '<span class="ic-gbadge ' + g + '">' + g + '</span>';
+  if (g === 'ocr') return '<span class="ic-gbadge O">OCR</span>';
+  if (g === 'urlparse' || g === 'url_parse') return '<span class="ic-gbadge O">URL</span>';
+  if (g === 'plan') return '<span class="ic-gbadge P">PLAN</span>';
+  return '<span class="ic-gbadge E">EMB</span>';
+}
+function icVal(v) {
+  if (v === null || v === undefined) return 'null';
+  if (Array.isArray(v)) return v.length ? v.join(' · ') : '[]';
+  if (typeof v === 'object') return JSON.stringify(v);
+  return String(v);
+}
+function icCov(num, den, cov, g) {
+  return '<div class="ic-cov ' + icGC(g) + '"><div class="num">' + icPct(cov) +
+    ' · ' + num + '/' + den + '</div><div class="track"><div class="fill" style="width:' +
+    Math.min(100, (cov || 0) * 100).toFixed(1) + '%"></div></div></div>';
+}
+function icDemoHtml(f) {
+  const arr = f.demo || [];
+  if (!arr.length) return '<div class="ic-mini">—</div>';
+  return '<div class="ic-demo">' + arr.map(function (x) {
+    return '<div>' + esc(String(x)) + '</div>';
+  }).join('') + '</div>';
+}
+function icDistHtml(f) {
+  const d = f.distribution;
+  if (!d) return '<div class="ic-mini">—</div>';
+  if (d.kind === 'compact') {
+    const rows = (d.rows || []).map(function (r) {
+      return '<div><span class="k">' + esc(r.k) + '</span><b>' + esc(r.v) + '</b></div>';
+    }).join('');
+    return '<div class="ic-dcompact">' + (rows || '<div>—</div>') + '</div>';
+  }
+  const rows = (d.values || []).map(function (v) {
+    return '<div class="ic-drow' + (v.status ? ' st' : '') + '"' +
+      (v.other ? ' data-other="1"' : '') + '>' +
+      '<div class="dh"><span class="v">' + esc(v.value) + '</span>' +
+      '<span class="n">' + Number(v.count).toLocaleString() + ' · ' +
+      Number(v.pct).toFixed(2) + '%</span></div>' +
+      '<div class="dtrack"><div class="dfill" style="width:' +
+      Math.max(0, Math.min(100, Number(v.pct) || 0)).toFixed(2) + '%"></div></div></div>';
+  }).join('');
+  const note = 'n=' + Number(d.den).toLocaleString() + ' ' + esc(d.unit || '') +
+    ' · ' + d.distinct + ' 类' +
+    (d.distinct > d.shown ? '（展示 ' + d.shown + ' + 其他）' : '');
+  return '<div class="ic-dist">' + rows + '</div><div class="ic-dnote">' + note + '</div>';
+}
+function icLabHtml(l) {
+  let cls = '', tag = '', vtxt = icVal(l.v);
+  if (l.unknown) {
+    cls = 'unknown'; tag = '<span class="tag">unknown</span>';
+    if (l.v === null || l.v === undefined || l.v === 'unknown') vtxt = 'unknown';
+  } else if (l.not_stated) {
+    cls = 'notstated'; tag = '<span class="tag n">not_stated</span>';
+    if (l.v === null || l.v === undefined) vtxt = 'not_stated';
+  } else if (l.not_applicable) {
+    cls = 'na'; tag = '<span class="tag n">NA</span>'; vtxt = 'not_applicable';
+  } else if (l.text_no_role) {
+    tag = '<span class="tag n">无文字功能</span>';
+  } else if (l.no_text) {
+    tag = '<span class="tag n">无文字</span>';
+  }
+  const cf = (l.conf === null || l.conf === undefined) ? '' :
+    '<span class="cf">conf ' + Number(l.conf).toFixed(2) + '</span>';
+  const pr = l.primary ? '<div class="ic-mini">primary：' + esc(icVal(l.primary)) + '</div>' : '';
+  const ev = l.evidence ? '<div class="ev">evidence：' + esc(icVal(l.evidence)) + '</div>' : '';
+  return '<div class="ic-lab ' + cls + '" title="' + esc(l.meaning) + '">' +
+    '<span class="k">' + esc(l.key) + '</span>' + tag +
+    '<div class="v">' + esc(vtxt) + cf + '</div>' + pr + ev + '</div>';
+}
+function icBlocksHtml(blocks) {
+  if (!blocks || !blocks.length) return '<div class="ic-mini">无编码行</div>';
+  return '<div class="ic-dims">' + blocks.map(function (b) {
+    const vals = b.dims.map(function (d, j) {
+      return esc(d) + '=' + (b.vals[j] === null ? '—' : b.vals[j]);
+    }).join('   ');
+    return '<details><summary>' + esc(b.name) + ' · ' + b.dims.length + ' dims</summary>' +
+      '<div class="ic-dimrow">' + vals + '</div></details>';
+  }).join('') + '</div>';
+}
+function icEmbCards(c) {
+  const e = c.emb || {};
+  const out = [];
+  if (e.vision) out.push(['图像 embedding（CLIP-L/14）',
+    'shape [' + e.vision.shape.join(', ') + '] · ' + e.vision.dtype +
+    ' · ‖v₀‖=' + e.vision.norm0 + (e.vision.unit_norm_ok ? ' ✓' : ' ✗') +
+    '<br>v₀[:8] ' + e.vision.sample.join(', ')]);
+  else out.push(['图像 embedding（CLIP-L/14）', '<span style="color:#d93026">未覆盖</span>']);
+  if (e.plan) out.push(['plan embedding（CLIP-B/32）',
+    'shape [' + e.plan.shape.join(', ') + '] · ' + e.plan.dtype +
+    ' · ‖p₀‖=' + e.plan.norm0 + '<br>p₀[:8] ' + e.plan.sample.join(', ')]);
+  else out.push(['plan embedding（CLIP-B/32）', '<span style="color:#d93026">未覆盖</span>']);
+  if (e.ocr_stats) out.push(['OCR 逐图统计 12d',
+    'shape [' + e.ocr_stats.shape.join(', ') + ']<br>' +
+    e.ocr_stats.names.map(function (n, i) { return esc(n) + '=' + e.ocr_stats.mean[i]; }).join(' · ')]);
+  else out.push(['OCR 逐图统计 12d', '<span style="color:#d93026">未覆盖</span>']);
+  if (e.ocr_emb) out.push(['OCR 文本 embedding',
+    'shape [' + e.ocr_emb.shape.join(', ') + '] · 非零行 ' + e.ocr_emb.nonzero_rows + '/' + e.ocr_emb.shape[0]]);
+  else out.push(['OCR 文本 embedding', '<span style="color:#d93026">未覆盖</span>']);
+  return '<div class="ic-emb">' + out.map(function (x) {
+    return '<div class="ic-embcard"><div class="t">' + x[0] + '</div><div class="m">' + x[1] + '</div></div>';
+  }).join('') + '</div>';
+}
+function icPairHtml(c) {
+  const p = c.pair;
+  if (!p) return '<div class="ic-mini">该 aweme 在 train/test_pairs 中无 pair 记录</div>';
+  const mineA = p.side_of_case === 'a';
+  const mine = mineA ? [p.show_a, p.click_a, p.ctr_a] : [p.show_b, p.click_b, p.ctr_b];
+  const opp = mineA ? [p.show_b, p.click_b, p.ctr_b] : [p.show_a, p.click_a, p.ctr_a];
+  const oppImg = (p.opponent_urls || [])[0];
+  const ctr = function (x) { return x === null || x === undefined ? '—' : (x * 100).toFixed(3) + '%'; };
+  const num = function (x) { return x === null || x === undefined ? '—' : (x % 1 ? x.toFixed(1) : String(x)); };
+  const y = p.y_ctr20;
+  const yExpl = 'y_ctr20 = ' + (y === null || y === undefined ? '—' : y) +
+    '，定义为 1[ctr_a &gt; ctr_b]；本条 A 侧 = ' + esc(p.aweme_a) +
+    '（' + (mineA ? '我方' : '对手') + '），' +
+    (y === '1' ? 'A 侧 ctr 更高，标签为 1。' : 'A 侧 ctr 未高于 B 侧，标签为 0。');
+  return '<div class="ic-pair">' +
+    '<div class="ic-pairgrid"><div>' +
+    (oppImg ? '<img src="/img?u=' + encodeURIComponent(oppImg) + '" loading="lazy" alt="opponent">' :
+      '<div class="ph">对手图<br>未覆盖</div>') +
+    '<div class="ic-mini">对手 ' + esc(p.opponent || '—') + '</div></div>' +
+    '<div><table><tr><th></th><th>show</th><th>click</th><th>ctr</th></tr>' +
+    '<tr><td><b>我方</b> ' + esc(mineA ? p.aweme_a : p.aweme_b) + '</td><td>' + num(mine[0]) +
+    '</td><td>' + num(mine[1]) + '</td><td>' + ctr(mine[2]) + '</td></tr>' +
+    '<tr><td>对手 ' + esc(mineA ? p.aweme_b : p.aweme_a) + '</td><td>' + num(opp[0]) +
+    '</td><td>' + num(opp[1]) + '</td><td>' + ctr(opp[2]) + '</td></tr></table>' +
+    '<div class="ic-mini">' + esc(p.split) + ' 集 · pair_idx ' + esc(String(p.pair_idx)) +
+    ' · is_ctr20=' + esc(String(p.is_ctr20)) + ' · period ' + esc(String(p.period || '—')) +
+    ' · bt_n ' + esc(String(p.bt_n || '—')) + '</div>' +
+    '<div class="ic-y">' + yExpl + '</div></div></div></div>';
+}
+function icCaseHtml(c, ix) {
+  const imgs = (c.image_urls || []).map(function (u) {
+    return '<img src="/img?u=' + encodeURIComponent(u) + '" loading="lazy" data-full="1">';
+  }).join('') || '<div class="ph">原图未覆盖</div>';
+  const plan = c.plan || {};
+  const prompts = (plan.imgs || []).map(function (x) {
+    return '<div class="ic-dimrow">' + esc(x.key) + '：' + esc(x.prompt) + '</div>';
+  }).join('') || '<div class="ic-mini">无逐图 prompt</div>';
+  const groups = ['I', 'P', 'D'];
+  const gname = { I: '归因 I（图侧 10 标签）', P: '归因 P（plan 侧 6 标签）', D: '归因 D（双侧 7 标签）' };
+  const labels = groups.map(function (g) {
+    const ls = c.labels.filter(function (l) { return l.group === g; });
+    return '<div class="ic-lblgroup">' + gname[g] + '（' + ls.filter(function (l) { return l.usable; }).length +
+      '/' + ls.length + ' 可用）</div><div class="ic-labels">' +
+      ls.map(icLabHtml).join('') + '</div>';
+  }).join('');
+  const masks = (c.mask || []).map(function (m) {
+    return '<span class="' + (m.v ? '' : 'off') + '">' + esc(m.name) + '=' + m.v + '</span>';
+  }).join('') || '<span class="off">无编码行</span>';
+  const usable = c.labels.filter(function (l) { return l.usable; }).length;
+  const ocr = c.ocr_first;
+  const ocrLines = ocr ? (ocr.lines || []).map(function (l) {
+    return '<div>' + esc(l.t) + ' <span style="color:#a5aab1">' + (l.c * 100).toFixed(0) + '%</span></div>';
+  }).join('') : '';
+  return '<div class="ic-case">' +
+    '<div class="ic-chead"><h3>case ' + (ix + 1) + ' · ' + esc(c.aweme) + '</h3>' +
+    '<span class="badge blue">campaign ' + esc(c.campaign_id) + '</span>' +
+    '<span class="badge">' + esc(c.n_imgs) + ' 图（原图数组 ' + (c.image_urls || []).length + '）</span>' +
+    '<span class="badge ' + (c.parse_status === 'ok' ? 'win' : 'fail') + '">parse ' + esc(c.parse_status) + '</span>' +
+    '<span class="badge ' + (c.truncated ? 'fail' : 'win') + '">truncated=' + c.truncated + '</span>' +
+    '<span class="badge blue">23 标签可用 ' + usable + '/23</span></div>' +
+    '<div class="ic-cgrid"><div>' +
+    '<div class="ic-lblgroup">carousel 原图（/img 代理，点击放大）</div><div class="ic-imgs">' + imgs + '</div>' +
+    '<div class="ic-lblgroup">plan 全文' + (plan.model ? '（' + esc(plan.model) + '）' : '') + '</div>' +
+    '<div class="ic-plan">' + esc(plan.text || (plan.error ? '读取失败：' + plan.error : '未覆盖')) + '</div>' +
+    '<div class="ic-mini">query：' + esc(plan.query || '—') + ' · n_images_true ' + esc(String(plan.n_images_true)) +
+    ' · truncated ' + esc(String(plan.truncated)) + '</div>' +
+    '<details style="margin-top:6px"><summary class="ic-mini">逐图生成 prompt（' + (plan.imgs || []).length + '）</summary>' + prompts + '</details>' +
+    '</div><div>' +
+    '<div class="ic-lblgroup">真实 pair（train/test_pairs 中同一 campaign 的一条）</div>' + icPairHtml(c) +
+    '<div class="ic-lblgroup">embedding / OCR 产物摘要</div>' + icEmbCards(c) +
+    (ocr ? '<div class="ic-lblgroup">OCR 首图识别文本（' + esc(ocr.n) + ' 行，mean_conf ' +
+      Number(ocr.conf).toFixed(3) + '）</div><div class="ic-plan" style="max-height:110px">' + ocrLines + '</div>' : '') +
+    '</div></div>' +
+    '<div class="ic-lblgroup">23 个归因标签（v + conf；unknown / not_stated / NA 分色显示）</div>' +
+    '<div class="ic-legend"><span class="ok">实线＝可用（显示 v + conf）</span>' +
+    '<span class="unk">橙色虚线＝unknown（图看不清/无法判定）</span>' +
+    '<span class="ns">灰色虚线＝not_stated（plan 未提及）</span>' +
+    '<span class="na">灰色虚线删除线＝not_applicable（如单图 D05/D06）</span></div>' + labels +
+    '<div class="ic-lblgroup">149d 主特征里的 23 列 mask（本行全为 1 才参与 loss）</div>' +
+    '<div class="ic-mask">' + masks + '</div>' +
+    '<div class="ic-lblgroup">149d 主特征按标签分块（可展开；D02/D03 等 one-hot 全量可见）</div>' +
+    icBlocksHtml(c.blocks) +
+    '<div class="ic-lblgroup">17d 辅助特征（analysis_only）</div>' + icBlocksHtml(c.aux_blocks) +
+    '</div>';
+}
+function icPipeHtml(c) {
+  const img0 = (c.image_urls || [])[0];
+  const thumb = img0 ? '<img class="ic-thumb" src="/img?u=' + encodeURIComponent(img0) + '" loading="lazy">' :
+    '<div class="ic-thumb" style="display:flex;align-items:center;justify-content:center;color:#8f959e;background:#f2f3f5">无图</div>';
+  const e = c.emb || {};
+  const v = e.vision, p = e.plan, s = e.ocr_stats, oe = e.ocr_emb;
+  const plan = c.plan || {};
+  const ocr = c.ocr_first;
+  const ocrLines = ocr ? (ocr.lines || []).slice(0, 4).map(function (l) {
+    return '<div>' + esc(l.t) + ' <span style="color:#a5aab1">' + (l.c * 100).toFixed(0) + '%</span></div>';
+  }).join('') : '<div style="color:#8f959e">未覆盖</div>';
+  const pick = function (k) {
+    const l = c.labels.find(function (x) { return x.key === k; });
+    return l ? k + '=' + icVal(l.v) + (l.conf != null ? ' (' + Number(l.conf).toFixed(2) + ')' : '') : k + '=—';
+  };
+  const usable = c.labels.filter(function (l) { return l.usable; }).length;
+  const col = function (title, badge, inH, procH, outH) {
+    return '<div class="ic-pcol"><h4>' + icBadge(badge) + ' ' + title + '</h4>' +
+      '<div class="ic-stage in"><span class="st">输入</span>' + inH + '</div>' +
+      '<div class="ic-arrow">▼</div>' +
+      '<div class="ic-stage proc"><span class="st">抽取方法</span>' + procH + '</div>' +
+      '<div class="ic-arrow">▼</div>' +
+      '<div class="ic-stage out"><span class="st">产物示例</span>' + outH + '</div></div>';
+  };
+  return '<div class="ic-pipewrap"><div class="ic-mini" style="margin-bottom:8px">' +
+    '下面所有 output 数值都来自上方 case 1 的真实文件，不是示意值。' +
+    '训练输入只有 carousel 图与 plan；url_parse 在最右列，仅用于反推 plan。</div><div class="ic-pipe">' +
+    col('图像 embedding', 'image_embedding', thumb + '<div class="ic-mini">carousel 原图 ' + esc(c.n_imgs) + ' 张（签名 URL）</div>',
+      'CLIP-L/14 vision tower（冻结）<div class="m">CLIPImageProcessor：Resize 224 + CenterCrop + 归一化 → GPU fp16 → 逐图 L2</div>',
+      v ? '<div class="m">shape [' + v.shape.join(', ') + '] · ' + v.dtype + '<br>‖v₀‖=' + v.norm0 +
+        '<br>v₀[:8] ' + v.sample.join(', ') + '</div>' : '<span style="color:#d93026">未覆盖</span>') +
+    col('OCR', 'ocr', thumb + '<div class="ic-mini">图内文字（英/西/葡）</div>',
+      'RapidOCR 1.4.4（PP-OCRv4 det+rec，关闭方向分类）<div class="m">conf&lt;0.6 丢弃 → 框面积/字符数 → has_text(area≥0.005 且 alnum≥4) / heavy_text(area≥0.03)</div>',
+      '<div class="ic-lines">' + ocrLines + '</div>' + (ocr ? '<div class="m">n_lines=' + esc(ocr.n) +
+        ' · mean_conf=' + Number(ocr.conf).toFixed(3) + '</div>' : '') +
+      (s ? '<div class="m">12d 首图：' + s.cover.map(function (x, i) { return esc(s.names[i]) + '=' + x; }).slice(0, 6).join(' · ') + ' …</div>' : '') +
+      (oe ? '<div class="m">OCR 文本 emb [' + oe.shape.join(', ') + '] · 非零行 ' + oe.nonzero_rows + '/' + oe.shape[0] + '</div>' : '')) +
+    col('plan 文本', 'plan', '<div class="m">url_parse 落地页事实（按上界读）<br>+ carousel 图</div>',
+      'gemini-3.8-flash 反推 plan（t=0.4）<div class="m">输入：carousel 图 + 页面事实 + 假定 query；输出 plan 段落与逐图 prompt；不引入外部知识</div>',
+      '<div class="m">' + esc((plan.text || '').slice(0, 170)) + (plan.text && plan.text.length > 170 ? '…' : '') + '</div>' +
+      '<div class="m">len=' + (plan.text ? plan.text.length : 0) + ' · imgs=' + (plan.imgs || []).length + ' 条 prompt</div>') +
+    col('文本 / plan embedding', 'plan_embedding', '<div class="m">plan 文本 = query + plan 句 + 逐图 prompt</div>',
+      'CLIP-B/32 文本塔<div class="m">chunks_of 切段 ≤8；padding/truncation max_len=64；L2；float16（CPU）</div>',
+      p ? '<div class="m">shape [' + p.shape.join(', ') + '] · ' + p.dtype + '<br>‖p₀‖=' + p.norm0 +
+        '<br>p₀[:8] ' + p.sample.join(', ') + '</div>' : '<span style="color:#d93026">未覆盖</span>') +
+    col('归因标签（23）', 'I', '<div class="m">carousel 图 + plan 文本（同一次调用同时看）</div>',
+      'gemini-3.8-flash 视觉审计<div class="m">closed enum + conf；HARD RULES 与 ANCHORS 约束；unknown / not_stated / NA 分列；每行 23 列 mask</div>',
+      '<div class="m">' + esc(pick('I01_subject')) + '<br>' + esc(pick('P04_audience')) + '<br>' +
+      esc(pick('D02_price')) + '</div><div class="m">本 case 可用 ' + usable + '/23；mask 23 列全 1</div>') +
+    col('url_parse（仅反推）', 'urlparse', '<div class="m">unit external_url<br>（105,307 行 → 11,561 个归一化 URL）</div>',
+      'Playwright + Chromium 渲染 → gemini-3.8-flash 结构化抽取<div class="m">商品名/品牌/类目/价格/卖点 + 图片 caption/OCR；逐 URL 缓存</div>',
+      '<div class="m">15,912 页结果<br>11,561/11,561 unit URL 命中（100%）<br>strong 3,135 / with_name 14,522 / with_price 2,859</div>' +
+      '<div class="m">只作为 plan 反推的事实上界，不进训练输入</div>') +
+    '</div></div>';
+}
+function renderImgCtr() {
+  const cards = document.getElementById('cards');
+  const st = state.imgctr;
+  if (st.err) { cards.innerHTML = '<div class="empty">加载失败：' + esc(st.err) + '</div>'; return; }
+  if (!st.summary || !st.cases) { cards.innerHTML = '<div class="empty">正在统计 78,947 行 tags.jsonl 与编码产物…（首次约 40s，之后走缓存）</div>'; return; }
+  const d = st.summary, cs = st.cases;
+  const q = (document.getElementById('q').value || '').trim().toLowerCase();
+  const match = function (s) { return !q || String(s || '').toLowerCase().indexOf(q) >= 0; };
+  const feats = d.features.filter(function (f) {
+    return match(f.name) || match(f.meaning) || match(f.path) || match(f.method) || match(f.key);
+  });
+  const s = d.stats;
+  const stats = [
+    ['tags 行数', s.rows], ['可用（非 failed）', s.usable], ['failed', s.failed],
+    ['truncated', s.truncated + '（' + icPct(s.truncated_pct) + '）'],
+    ['N=1 单图', s.n1 + '（' + icPct(s.n1_pct) + '）'],
+    ['主特征', s.main_dims + 'd'], ['辅助', s.aux_dims + 'd'], ['mask', s.mask_dims + ' 列'],
+    ['train pairs', s.pairs_train], ['test pairs', s.pairs_test],
+    ['url_parse 页', s.url_parse_pages],
+    ['OCR 有字图', s.ocr_text_images + '/' + s.ocr_images + '（' + icPct(s.ocr_has_text_pct) + '）'],
+    ['构建耗时', s.build_seconds + 's'],
+  ].map(function (x) {
+    return '<span class="ic-stat">' + x[0] + '<b>' + esc(String(x[1])) + '</b></span>';
+  }).join('');
+  const bars = d.groups.map(function (g) {
+    return '<div class="ic-bar ' + icGC(g.key) + '" title="' + esc(g.desc) + '">' +
+      '<div class="bh"><span>' + esc(g.name) + '</span><span class="pct">' + icPct(g.coverage) + '</span></div>' +
+      '<div class="track"><div class="fill" style="width:' + Math.min(100, (g.coverage || 0) * 100).toFixed(1) + '%"></div></div>' +
+      '<div class="den">' + g.num + ' / ' + g.den + ' · ' + esc(g.desc) + '</div></div>';
+  }).join('');
+  const rows = feats.map(function (f) {
+    return '<tr><td class="nm">' + icBadge(f.group) + ' ' + esc(f.name) + '</td>' +
+      '<td class="meaning">' + esc(f.meaning) + '</td>' +
+      '<td>' + icCov(f.coverage_num, f.coverage_den, f.coverage, f.group) + '</td>' +
+      '<td class="path">' + esc(f.path) + '</td>' +
+      '<td class="method">' + esc(f.method) + (f.dims ? '<div class="ic-mini">编码维度：' + esc(String(f.dims)) + '</div>' : '') + '</td>' +
+      '<td class="demo">' + icDemoHtml(f) + '</td>' +
+      '<td class="dist">' + icDistHtml(f) + '</td></tr>';
+  }).join('');
+  const th = '<tr><th>特征名</th><th>物理意义</th><th>覆盖率（真实数据）</th><th>存储路径</th><th>抽取方式简介</th>' +
+    '<th>取值示例<div class="ic-thsub">真实取值（括号内为数量）</div></th>' +
+    '<th>取值分布<div class="ic-thsub">分母 ' + s.usable.toLocaleString() + ' 行 · 按行计数</div></th></tr>';
+  const cases = (cs.cases || []).map(icCaseHtml).join('');
+  cards.innerHTML =
+    '<div class="ic-note">📌 ' + esc(d.note) + '</div>' +
+    '<div class="ic-h">数据总览 <span class="sub">生成于 ' + esc(d.generated) + '；覆盖率分母为非 failed 行</span></div>' +
+    '<div class="ic-stats">' + stats + '</div>' +
+    '<div class="ic-h">各类特征整体覆盖率 <span class="sub">I/P/D 为 cell 级可用率；embedding/OCR/plan/url_parse 为 key 级覆盖率</span></div>' +
+    '<div class="ic-bars">' + bars + '</div>' +
+    '<div class="ic-h">特征明细表 <span class="sub">' + feats.length + ' 行（搜索框可过滤）</span></div>' +
+    '<div class="ic-tblwrap"><table class="ic-table"><thead>' + th + '</thead><tbody>' +
+    (rows || '<tr><td colspan="7" class="empty">无匹配</td></tr>') + '</tbody></table></div>' +
+    '<div class="ic-foot">口径：取值分布分母 = tags.jsonl 中 parse_status≠failed 的 ' +
+    s.usable.toLocaleString() + ' 行（共 ' + s.rows.toLocaleString() + ' 行，剔除 failed ' +
+    s.failed + ' 行），按行计数，未按曝光加权。I 类标签在 tags.jsonl 中每行只有一条' +
+    '（判定封面图），故计数单位是「行」而不是「图」；D05/D06 只在多图行有值，单图行的 ' +
+    'not_applicable 记为 NA 单独成行。多值标签（I06/P01）按 primary 计一个值，多标签明细未展开。' +
+    'unknown / not_stated / NA / null / no_text / text_no_role 均为合法取值，单独成行，未并入「其他」；' +
+    '不同取值超过 12 个时展示前 8 + 其他。embedding / OCR / plan 的统计为实测或抽样，' +
+    '抽样规模与分母见每格内容。</div>' +
+    '<div class="ic-h">两个真实 case <span class="sub">候选池 ' + d.selection.candidates + ' 个；按 23 标签可用数→embedding→图数排序，campaign 不重复</span></div>' +
+    (cases || '<div class="empty">没有满足条件的 case</div>') +
+    '<div class="ic-h">抽取流水线：输入 → 抽取方法 → 产物 <span class="sub">每个特征类一列；同样读取真实文件</span></div>' +
+    (cs.cases && cs.cases.length ? icPipeHtml(cs.cases[0]) : '');
+}
+async function loadImgCtr(force) {
+  const st = state.imgctr;
+  if (st.loading) return;
+  if (st.loaded && !force) { renderImgCtr(); return; }
+  st.loading = true;
+  st.err = null;
+  if (!st.summary || !st.cases) {
+    document.getElementById('cards').innerHTML =
+      '<div class="empty">正在统计 78,947 行 tags.jsonl 与编码产物…（首次约 40s，之后走缓存）</div>';
+  }
+  try {
+    const rs = await Promise.all([
+      fetch('/api/img_ctr/summary').then(function (r) { return r.json(); }),
+      fetch('/api/img_ctr/cases').then(function (r) { return r.json(); }),
+    ]);
+    if (rs[0].error || rs[1].error) throw new Error(rs[0].error || rs[1].error);
+    st.summary = rs[0];
+    st.cases = rs[1];
+    st.loaded = true;
+  } catch (err) {
+    st.err = String(err && err.message || err);
+  }
+  st.loading = false;
+  if (state.tab === 'img_ctr') renderImgCtr();
 }
 
 /* ---------------- tabs / events ---------------- */
@@ -1099,6 +1572,9 @@ function setTab(tab) {
   } else if (tab === 'gen_compare') {
     document.getElementById('q').placeholder = '过滤：URL / 商品名 / query / prompt…';
     loadGenCompare(true);
+  } else if (tab === 'img_ctr') {
+    document.getElementById('q').placeholder = '过滤：特征名 / 物理意义 / 存储路径 / 抽取方式…';
+    loadImgCtr(false);
   } else if (tab === 'rollout_group') {
     document.getElementById('q').placeholder = 'rollout group 页面内自带筛选';
     loadRollout(true);
@@ -1196,6 +1672,8 @@ document.getElementById('q').addEventListener('input', () => {
     } else if (state.tab === 'agent_gen') {
       state.agent.q = document.getElementById('q').value.trim();
       renderAgent();
+    } else if (state.tab === 'img_ctr') {
+      renderImgCtr();
     } else if (state.tab === 'rollout_group') {
       /* 关键词过滤在 rollout 子页内部完成 */
     } else {

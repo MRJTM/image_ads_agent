@@ -1,0 +1,44 @@
+caption: 'badcase_qwen_full4'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  name: 'badcase_qwen_full4'
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 48
+          gpu: 4
+          gpuv: "H100-SXM-80GB"
+          memory: 200000
+          name: worker
+          num: 1
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcpww.a-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/reward/badcase/script/infer_badcase_qwen.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    LIMIT: "0"
+    HEARTBEAT: "1"
+    BAD_CASE_NGPU: "4"
+    IMAGE_EDGE: "1280"
+    MAX_NEW: "700"
+    OUT_DIR: "/mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/output/20261111_045200_image_gen_baseline_flux-gemini/badcase_eval/qwen1280"
+namespace: /user/caozhijie.07

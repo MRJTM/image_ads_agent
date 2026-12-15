@@ -1,0 +1,26 @@
+# Relevance RM: 多图融合策略（max/mean/mlp/attn）对比训练配置
+dataset:
+  train_json: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_gen_train_res.json
+  train_scores_json: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_gen_train_scores.json
+  val_json: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_gen_res.json
+  val_scores_json: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_gen_scores.json
+  train_ids_file: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_train_ids_url_disjoint_p50.json
+  max_images: 4
+  eval_max_images: 8
+  num_workers: 8
+
+model:
+  mode: lora
+  fusion: max
+
+train:
+  epochs: 2
+  batch_groups: 8
+  grad_accum: 1
+  lr: 1.0e-4
+  lambda_pair: 0.5
+  lambda_list: 0.2
+  amp: true
+
+eval:
+  select_metric: pairwise

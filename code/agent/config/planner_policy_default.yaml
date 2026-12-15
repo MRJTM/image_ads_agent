@@ -1,0 +1,46 @@
+# GRPO 多步训练配置：code/agent/train/train_planner_policy.py 读取，所有字段都能被 CLI / 环境变量覆盖。
+#
+# 每步一个子进程：python code/agent/train/train_planner_policy_step.py --max-steps 1 --resume-from <上一步
+# adapter>；train_planner_policy.py 只做编排、断点与汇总，不改训练内部。
+
+dataset:
+  # 规模由提交者决定，下面这个字段只是占位：
+  cases: 4        # 由提交者覆盖（4=冒烟；填空集=全量一遍）
+  # smoke = 少量 case；epoch = 按 cases 覆盖数据集一遍（cases 空 = 全量 100 cases）。
+  plan_scope: smoke
+  # 每步消费的不同 case 数；0 = smoke 时按 cases/max_steps 均分、epoch 时用 4。
+  cases_per_step: 0
+  cases_file: tmp/output/20261111_045200_image_gen_baseline_flux-gemini/cases.json
+
+model:
+  flux_model: flux-3-klein
+  flux_steps: 16
+  imgs_per_plan: 2       # 每条 plan 渲染几张图
+  max_new_tokens: 1024
+
+# --- GRPO / rollout ---
+train:
+  max_steps: 2           # 由提交者覆盖
+  group_size: 4          # 每个 case 采样几条 plan
+  lr: 1.0e-6
+  clip: 0.2              # PPO epsilon（传给 train_planner_policy_step.py 的 --eps）
+  temperature: 1.0
+  top_p: 0.95
+  kl_coef: 0.0
+  seed: 20261123         # 第 i 步用 seed+i，保证可复现
+  save_every: 5          # 每 N 步额外拷一份 adapter_stepNNN/
+
+# --- 并行度 / 卡布局 ---
+parallel:
+  policy_batch: 4
+  case_batch: 2
+  flux_replicas: auto    # auto = 每张 flux 卡一个 replica
+  policy_logprob_batch: 1
+  policy_logprob_chunk: 0
+  gpu_plan: "0:policy,1-7:flux"
+
+# --- 输出 ---
+out:
+  out_root: tmp/output/rl   # 共享盘；每个 run 一个目录，train_state.json 可续训
+  run_name: ""           # 空 = grpo_train_<UTC 时间戳>
+  python: ""             # 空 = $PYTHON_BIN / $PY / 当前解释器

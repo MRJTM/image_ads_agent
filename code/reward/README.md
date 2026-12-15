@@ -11,9 +11,7 @@
 对外唯一入口（T1/agent baseline 直接 import）：
 
 ```python
-import sys
-sys.path.insert(0, "<repo>/code/reward")   # 本目录没有 __init__.py，按 flat module 导入
-from score_carousel import score_case
+from code.reward.score_carousel import score_case
 
 rewards = score_case(
     case,                 # cases.json 的一条（carousel_id/query/product/reference_images/...）
@@ -78,7 +76,7 @@ rewards = score_case(
 
 ### 2) CTR：within-ad 相对分
 
-- **选定 run**：`outputs/20261104_120012_big2_v1_pool/ckpt.pt`
+- **选定 run**：`tmp/output/20261104_120012_big2_v1_pool/ckpt.pt`
   （`vision_arch=pool`、`fusion=concat`、`struct_dim=88`；
   val AUC **0.7244** / val acc **0.6265**，是默认架构 ckpt 里验证集最好的一组）。
 - 特征：冻结 CLIP-L/14（768-d），训练时的视觉特征缓存是
@@ -120,7 +118,7 @@ rewards = score_case(
 
 ### 3) Relevance：query × 图集
 
-- **选定 ckpt**：`outputs/20261110_041953_relevance_clip_hard/runs/hard_neg/best.pt`
+- **选定 ckpt**：`tmp/output/20261110_041953_relevance_clip_hard/runs/hard_neg/best.pt`
   （最新 hard-mining run 中多图指标最优：multi acc **0.6848**，比 control 高
   +1.39pp，bootstrap CI [+0.57, +2.20]；overall pairwise **0.9091**）。
 - 模型：CLIP-L/14 + LoRA（r=16 / α=32），`fusion=max`；
@@ -133,13 +131,13 @@ rewards = score_case(
   README 口径：这类 case 的 relevance 分数解释力弱，页面应标出 query 为空。
 - 默认 CPU（同 CTR，`SCORE_CLIP_DEVICE` 可覆盖）；LoRA 权重由 `peft` 加载。
   `_ensure_peft_libs()` 会自动把 `SCORE_PYLIBS` / 本地 staging
-  `/mnt/local/localcache00/pylibs_peft`（若存在）/ `$M/tmp/pylibs/peft_py311`
+  `/mnt/local/localcache00/pylibs_peft`（若存在）/ `$M/tmp/env/pylibs/peft_py311`
   **append** 到 `sys.path`。用 append 而不是 insert：只补 venv 缺的
   `peft`+`accelerate`，不覆盖 venv 里更新的 numpy/safetensors/transformers，
   也不修改 `envs/unifiedreward` 这个共享 venv。因此不再需要手工设 `PYTHONPATH`。
 - 与 CTR 相同：transformers 5 的 `get_*_features` 返回对象，
   `score_relevance` 也统一取 `pooler_output`；训练脚本
-  `relevance/train_clip_finetune.py::forward_scores` 当年用的就是旧版返回的
+  `relevance/trainer/relevance_rm_trainer.py::forward_scores` 当年用的就是旧版返回的
   投影向量（`img`/`txt` 再各自 L2 normalize），口径一致。
 - agent baseline 用 klein 出图时 GPU0 只占约 11GB，建议 scoring 进程设
   `SCORE_CLIP_DEVICE=cuda:0`（CLIP-L/14 约 1.7GB），每条 case 的 ctr/relevance
@@ -170,7 +168,7 @@ rewards = score_case(
   现在 `_ensure_peft_libs()` 先行注入 peft，加载成功并缓存。
 - **CLIP 冷启动**：HF cache 在 bytenas 上单流约 3.5MB/s，1.6GB 的 L/14
   冷读可能数分钟（修复前单 case 665s 的主因）。可先运行
-  `tmp/stage_clip_local.sh`（16 路分段拷 1.6GB blob）到
+  `tmp/code_dev/20261204_仓库整理/env/stage_clip_local.sh`（16 路分段拷 1.6GB blob）到
   `/mnt/local/localcache00/hf_cache_local`，跑分时设
   `HF_HOME=/mnt/local/localcache00/hf_cache_local`；本地盘读入约 4s。
 - **可见卡重编号**：`CUDA_VISIBLE_DEVICES=1` 会把物理 GPU1 重编号为
@@ -241,7 +239,7 @@ score 规则覆盖模型自报分、失败返回 `score=null+error`、
 4. **27B 吞吐**：单条 100-125s，100 个 case 约 3 小时（单卡串行）；
    不要在同一张卡上并行起多个 27B 进程。
 5. **CLIP 首次加载慢**：ctr/relevance 默认 CPU；HF cache 在 bytenas 上冷读
-   1.6GB 的 L/14 可能数分钟。建议先 `tmp/stage_clip_local.sh` 拷到节点本地并设
+   1.6GB 的 L/14 可能数分钟。建议先 `tmp/code_dev/20261204_仓库整理/env/stage_clip_local.sh` 拷到节点本地并设
    `HF_HOME=/mnt/local/localcache00/hf_cache_local`。批量模式下模型常驻进程，
    只有一次启动成本（见「模型加载与批量耗时」）。
 6. **struct 特征缺失**：agent baseline 的 `cases.json` 没有 country/inventory_type/

@@ -1,9 +1,9 @@
-"""整理 outputs/ 目录，使其符合 PRD.md 的命名规范。
+"""整理 tmp/output/ 目录，使其符合 PRD.md 的命名规范。
 
-- outputs/ 根目录只允许：`YYYYMMDD_HHMMSS_任务名/` 子目录 + overview.md
+- tmp/output/ 根目录只允许：`YYYYMMDD_HHMMSS_任务名/` 子目录 + overview.md
 - 临时产物（日志、心跳、探针、smoke json、orchestrator state）→ tmp/
-- 训练数据（pairs csv/json）→ tmp/benchmark/<数据集>/plan_pairs/
-- 结构：RL 保留 outputs/rl/<run>/ 二级结构（代码约定）
+- 训练数据（pairs csv/json）→ tmp/benchmark/<数据集>/feature/<date>_plan_infer_gemini-3.8-flash/plan_pairs/
+- 结构：RL 保留 tmp/output/rl/<run>/ 二级结构（代码约定）
 
 用法：
   python3 code/tools/reorg_outputs.py --dry-run   # 只打印计划
@@ -18,9 +18,9 @@ import shutil
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(REPO, "outputs")
+OUT = os.path.join(REPO, "tmp/output")
 TMP = os.path.join(REPO, "tmp")
-FEED = os.path.join(REPO, "tmp/benchmark/carousel_reward/20261001_20261030_feed")
+FEED = os.path.join(REPO, "tmp/benchmark/20261001_20261030_feed")
 STAMP = time.strftime("%Y%m%d_%H%M%S")
 PAT = re.compile(r"^\d{8}_\d{6}_.+")
 
@@ -28,7 +28,6 @@ PAT = re.compile(r"^\d{8}_\d{6}_.+")
 DIR_TO_TMP = {
     "keepalive": "logs/heartbeat/keepalive",
     "27b_hb": "logs/heartbeat/27b_hb",
-    "agent_job": "agent_job",
     "lr_probe": "lr_probe",
     "plans_vl_smoke": "plans_vl_smoke",
     "plans_vl_smoke3": "plans_vl_smoke3",
@@ -52,7 +51,7 @@ def plan_moves():
                     if not os.path.isfile(src):
                         continue
                     if f.startswith("pairs_") and f.endswith((".csv", ".json")):
-                        dst = os.path.join(FEED, "plan_pairs", f)
+                        dst = os.path.join(FEED, "feature/20261124_plan_infer_gemini-3.8-flash/plan_pairs", f)
                     else:
                         dst = os.path.join(TMP, SCRATCH, f)
                     moves.append((src, dst, f"{os.path.getsize(src)/1e6:.1f}MB"))

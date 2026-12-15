@@ -1,5 +1,15 @@
 # 图像生成模型调研与选型（Carousel Baseline）
 
+> **目录说明**：本 area **无训练代码**（仅推理；FLUX 出图冻结）。
+> - `inference/`：出图推理与 case 构建代码（`build_cases.py`、`flux2_encode_prompts.py`、`run_local_models.py`、`run_api_models.py`、`toapis_image.py`、`retry_deepseek.py`、`retry_h3_missing.py`）
+> - `script/`：入口 shell 脚本（`*.sh`）与 MLX 作业配置（`mlx_config*.yaml`）
+>
+> **本地权重路径**（均位于 `tmp/models/`，由 `inference/run_local_models.py` 与 `inference/flux2_encode_prompts.py` 读取）：
+> - `qwen-image-2.1`：`tmp/models/Qwen/Qwen-Image-2.1`
+> - `qwen-image-edit`：`tmp/models/Qwen/Qwen-Image-Edit-2511`
+> - `flux-2-dev`：`FLUX2_DEV_DIR` 环境变量，默认 `tmp/models/black-forest-labs/FLUX.2-dev`
+> - `flux-3-klein`：`tmp/models/black-forest-labs/flux-3-image-klein`
+>
 > 更新时间：2026-11-12
 > 目的：为「图文规划 Agent + 图像生成模型」baseline 生产链路做模型选型。输入是 `url_parse` 的商品事实 + `carousel_query` 的 query，输出是 1~5 张 9:16 的 carousel 图片。
 > 结论会直接用于飞书文档 11 月 11 日「Step 1：搭建 Agent + image_gen model 的生成 pipeline」以及后续「每个组合产生 100 个 carousel」的实验。
@@ -99,7 +109,7 @@ Step 4  用 Qwen3-VL 预估，对比 Qwen3-VL 与 DeepSeek 的 badcase 打分效
 数据根目录（仓库内软链 `tmp/benchmark/`）：
 
 ```
-tmp/benchmark/carousel_reward/20261001_20261030_feed/
+tmp/benchmark/20261001_20261030_feed/
 ├── carousel_info/carousels.json          # 27,394 个 carousel：title、image_urls、external_url、类目、国家
 ├── carousel_query/
 │   ├── carousel_query_gen_res.json       # 验证集 1,000 个 carousel，每个 4 档 × 5 条 query
@@ -726,9 +736,9 @@ bf16: 2 bytes/param；FP8: 1 byte；INT4: 0.5 byte
 - GenEval / DPG-Bench / OneIG-Bench：见各模型技术报告
 
 ### 本仓库相关
-- 数据说明：`tmp/benchmark/carousel_reward/20261001_20261030_feed/README.md`
-- Query 生成：`tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/README.md`
-- URL 解析：`tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/README.md`
+- 数据说明：`tmp/benchmark/20261001_20261030_feed/README.md`
+- Query 生成：`tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/README.md`
+- URL 解析：`tmp/benchmark/20261001_20261030_feed/feature/20261105_url_parse_deepseek-v4.1-flash+gemini-3.6-flash/README.md`
 - Badcase 定义：飞书文档 11 月 5 日小节「badcase reward 模型方案」
 - ToAPIs 图像生成调用方式：本机 `image-gen` skill（`POST /v1/images/generations` + 轮询）
 
@@ -777,15 +787,15 @@ vidu-image
 
 | 脚本 | 作用 |
 |---|---|
-| `code/image_gen/build_cases.py` | 从 1,000 验证 carousel + url_parse 选 100 个 case；DeepSeek 选 2 张参考图 + 写英文 9:16 prompt；下载参考图/原 carousel 首图 |
-| `code/image_gen/retry_deepseek.py` | 对 fallback prompt 做并行重试（`max_tokens=4000`） |
-| `code/image_gen/toapis_image.py` | ToAPIs 异步图像客户端，支持 `reference_images`、9:16 |
-| `code/image_gen/run_api_models.py` | 跑 `gpt-image-2.6-sunburst-official` / `gemini-nano-banana-2.1` / `minimax-h3-image` |
-| `code/image_gen/run_local_models.py` | 跑 Qwen-Image-2.1 / Qwen-Image-Edit-2511 / FLUX.2 [dev] / FLUX 3 Klein |
-| `code/image_gen/scripts/entry_imagegen_infer.sh` | arnold/merlin 1×H100 推理入口（心跳、keepalive、diag-first） |
-| `code/image_gen/mlx_config.yaml` | `mlx job submitv2` 任务配置 |
+| `code/image_gen/inference/build_cases.py` | 从 1,000 验证 carousel + url_parse 选 100 个 case；DeepSeek 选 2 张参考图 + 写英文 9:16 prompt；下载参考图/原 carousel 首图 |
+| `code/image_gen/inference/retry_deepseek.py` | 对 fallback prompt 做并行重试（`max_tokens=4000`） |
+| `code/image_gen/inference/toapis_image.py` | ToAPIs 异步图像客户端，支持 `reference_images`、9:16 |
+| `code/image_gen/inference/run_api_models.py` | 跑 `gpt-image-2.6-sunburst-official` / `gemini-nano-banana-2.1` / `minimax-h3-image` |
+| `code/image_gen/inference/run_local_models.py` | 跑 Qwen-Image-2.1 / Qwen-Image-Edit-2511 / FLUX.2 [dev] / FLUX 3 Klein |
+| `code/image_gen/script/infer_imagegen.sh` | arnold/merlin 1×H100 推理入口（心跳、keepalive、diag-first） |
+| `code/image_gen/script/mlx_config.yaml` | `mlx job submitv2` 任务配置 |
 
-数据与产物：`tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/`（`cases.json` + `images/` + `outputs/`，详见该目录 README）。
+数据与产物：`tmp/output/20261111_045200_image_gen_baseline_flux-gemini/`（`cases.json` + `images/` + `outputs/`，详见该目录 README）。
 可视化：`webs/data-vis` → Dataset → 「单图生成对比」子页。
 
 ## 附录 D：下一步 TODO

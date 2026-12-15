@@ -1,0 +1,22 @@
+dataset:
+  split: 20261116
+
+train:
+  seeds: [42, 43, 44]
+  ctrl_seeds: [42]
+  batch: 128
+  cap: 12
+  list_tau: 1.0
+  bt_coef: 0.0
+  rel_thr: 200.0
+  bt_weight: log1p
+  isq: 0.5
+  a0: 2.0
+  # plan_drop 固定 0.0（由 train_ctr_rm_v4_listwise.py arm_cfg 硬编码，无 --plan-drop CLI 参数）
+  device: cuda
+
+eval:
+  curve_every: 1000
+
+out:
+  out: tmp/output/ctr_v4_listwise

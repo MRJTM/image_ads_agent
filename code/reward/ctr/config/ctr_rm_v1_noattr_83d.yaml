@@ -1,0 +1,15 @@
+model:
+  model: I0
+  dropout: 0.3
+
+train:
+  seeds: [42, 43, 44]
+  total_steps: 4000
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  threads: 32
+  device: cuda    # owner 硬规则：训练入口禁止 CPU 兜底（CPU 只能显式 --device cpu --allow-cpu）
+
+out:
+  out: tmp/output/ctr_v1_noattr_83d

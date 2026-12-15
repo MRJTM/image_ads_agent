@@ -2,7 +2,7 @@
 """CPU-only smoke tests for score_carousel.py / per-image badcase parsing.
 
 Run:
-  python3 -m unittest discover -s code/reward/tests -v
+  python3 -m unittest discover -s code/reward/tests -t . -v
 
 These tests never load Qwen/CLIP: a fake backend exercises the contract and
 the parsing/backfill paths end to end.
@@ -11,17 +11,19 @@ the parsing/backfill paths end to end.
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-REWARD_DIR = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REWARD_DIR))
-sys.path.insert(0, str(REWARD_DIR / "badcase"))
+import sys
+from pathlib import Path
 
-import rubric  # noqa: E402
-import score_carousel as sc  # noqa: E402
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from code.reward.badcase.inference import rubric
+import code.reward.score_carousel as sc
 
 
 class FakeBackend:

@@ -1,0 +1,38 @@
+caption: 'ctr_rm_e1_try1'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  name: 'ctr_rm_e1_1g'
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 21
+          gpu: 1
+          gpuv: "H100-SXM-80GB"
+          memory: 102400
+          name: worker
+          num: 1
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/reward/ctr/script/prep_ctr_data_e1.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.116
+namespace: /user/caozhijie.07

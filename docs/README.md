@@ -6,7 +6,7 @@
 
 - 方案与实验记录（飞书）：<https://my.feishu.cn/docx/QkB8dC3Dco783wxyRznciBgXnHh>
 - 目录规范：`../PRD.md`
-- 训练/评估产物索引：`../outputs/overview.md`
+- 训练/评估产物索引：`../tmp/output/overview.md`
 
 ## 图（docs/assets）
 
@@ -20,4 +20,4 @@
 | `rel_rm_arch_v7.png` | 相关性 reward model 架构（query × 生成图集） |
 | `audit_rm_arch_v7.png` | 过审/保真 reward model 架构（生成图集 × URL 原始物料） |
 
-草稿、image-gen 中间产物与生成脚本在 `../tmp/docs_assets/`，不随仓库保留。
+草稿、image-gen 中间产物与生成脚本在 `../tmp/doc_draft/`，不随仓库保留。

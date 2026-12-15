@@ -1,0 +1,40 @@
+dataset:
+  inputs: [both]
+  pair_type: both
+
+model:
+  # v5 定稿结构：三个融合开关全部关闭（= 现役 concat 融合），文本塔锁 CLIP。
+  #   模态 dropout 噪声（moddrop）   n=2 相对全关 −0.81pp
+  #   plan→视觉 cross-attn           n=2 相对全关 −0.19pp
+  #   分支门控 gate                  n=2 相对全关 +0.03pp（噪声内）
+  #   三者全开                        n=2 相对全关 −1.23pp
+  # 证据与判定口径见 shared_context/code_dev/20261213_062700_both_fusion_struct.md。
+  modality_dropout: 0.0
+  plan_xattn: false
+  gate: false
+  text: A+B
+  ocr: "off"
+  # 文本底座锁 CLIP（SigLIP 文本 3-seed test all −0.62 ~ −1.34pp，全部为负）：
+  # shared_context/code_dev/20261214_122945_sigtext_unify.md
+  text_encoder: clip
+  dropout: 0.3
+
+train:
+  seeds: [42, 43, 44]
+  steps: 9200
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  clip: 5.0
+  warmup: 0.05
+  device: cuda
+  threads: 16
+
+eval:
+  eval_every: 200
+  log_every: 100
+  eval_B: 2000
+
+out:
+  # 只是默认值，正式跑一律用 `--out` 覆盖成 tmp/output/<ts>_<任务名>/
+  out: tmp/output/ctr_v5_final_both

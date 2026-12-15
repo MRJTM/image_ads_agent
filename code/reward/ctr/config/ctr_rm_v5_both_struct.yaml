@@ -1,0 +1,42 @@
+dataset:
+  inputs: [both]
+  pair_type: both
+
+model:
+  text: A+B
+  ocr: "off"
+  dropout: 0.3
+  # ---- 融合结构开关（本轮实验；默认全关 = 20261212 基线）
+  # 下面三个键只是「默认值」，脚本里按 run 用命令行覆盖：
+  #   s1_moddrop: --modality-dropout 0.15
+  #   s2_xattn:   --plan-xattn
+  #   s3_gate:    --gate
+  #   s4_all:     --modality-dropout 0.15 --plan-xattn --gate
+  #   ctrl_fix:   全关（固定步数协议）
+  # plan_xattn 只允许 vision_mode=dual + both 臂 + 句子级 plan（V5Config 校验）。
+  # modality_dropout：**每个模态各自**被整块丢弃的概率 p（P(丢 vision)=P(丢 plan)=p、
+  #   P(两个都留)=1-2p，两路永不同时丢），因此 p ∈ [0, 0.5]；s1_moddrop 用 0.15。
+  modality_dropout: 0.0
+  plan_xattn: false
+  gate: false
+
+train:
+  seeds: [42, 43]
+  steps: 9200
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  clip: 5.0
+  warmup: 0.05
+  device: cuda
+  threads: 16
+
+eval:
+  # 固定步数协议：--eval-every = --steps → n_evals=1，val 只做最终评测，不做 val 选模
+  eval_every: 9200
+  log_every: 100
+  eval_B: 2000
+
+out:
+  # 实际由脚本 --out 覆盖；末级目录名必须匹配 YYYYMMDD_HHMMSS_任务名
+  out: tmp/code_dev/20261213_struct/runs/20261213_000000_ctrl_fix_s42

@@ -1,0 +1,24 @@
+dataset:
+  split_date: 20261024
+  split_mode: time
+
+model:
+  vision_dim: 512
+  text_dim: 512
+  vision_arch: pool
+  fusion: concat
+
+train:
+  epochs: 20
+  batch: 256
+  lr: 0.001
+  weight_decay: 0.0
+  seed: 42
+  num_threads: 16
+
+eval:
+  eval_every: 25
+  select_metric: pair_auc
+
+out:
+  run_name: full_v1

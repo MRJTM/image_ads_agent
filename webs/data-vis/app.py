@@ -4,7 +4,7 @@
 
 接口:
   GET /            可视化页面(static/index.html)
-  GET /api/data    合并 tmp/benchmark/carousel_reward 下全部 csv,返回 {rows: [...]}
+  GET /api/data    合并 tmp/benchmark 下全部 csv,返回 {rows: [...]}
   GET /img?u=<url> 图片代理:服务端下载签名 CDN 图并落盘缓存,
                    供无法直连 tiktokcdn 的办公网浏览器使用
   GET /landing_shot?u=<url> 落地页截图(由 shoot_landings.py 预生成)
@@ -17,6 +17,7 @@
 """
 
 import argparse
+import collections
 import csv
 import glob
 import hashlib
@@ -25,30 +26,32 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import uuid
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
+import numpy as np
 import requests
 from flask import Flask, Response, abort, jsonify, redirect, request, send_from_directory
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-DATA_DIR = os.path.join(REPO_ROOT, "tmp", "benchmark", "carousel_reward")
+DATA_DIR = os.path.join(REPO_ROOT, "tmp", "benchmark")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 CACHE_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tmp", "web_cache", "img_cache")
 # 落地页截图缓存,由 shoot_landings.py 预生成
 LANDING_CACHE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tmp", "web_cache", "landing_cache")
 # URL 解析产物(code/data_process/parse_landing_pages.py)
-URL_PARSE_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/url_parse_res.json")
-URL_PARSE_CACHE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/url_parse/url_parse_cache")
-CAROUSELS_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_info/carousels.json")
+URL_PARSE_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/20261001_20261030_feed/feature/20261105_url_parse_deepseek-v4.1-flash+gemini-3.6-flash/url_parse_res.json")
+URL_PARSE_CACHE = os.path.join(REPO_ROOT, "tmp/benchmark/20261001_20261030_feed/feature/20261105_url_parse_deepseek-v4.1-flash+gemini-3.6-flash/url_parse_cache")
+CAROUSELS_JSON = os.path.join(REPO_ROOT, "tmp/benchmark/20261001_20261030_feed/base_data/carousels.json")
 # 由 build_url_carousels.py 预生成的 url -> carousel 映射(覆盖 carousels.json 漏掉的 URL)
 URL_CAROUSELS_JSON = os.path.join(os.path.dirname(CACHE_DIR), "url_carousels.json")
 PAGE_IMG_CACHE = os.path.join(os.path.dirname(CACHE_DIR), "url_parse_img")
 MAX_PAGE_IMG_BYTES = 20 * 1024 * 1024
 
 # 单图生成对比：100 个 URL 的生成 case + 各模型输出
-IMAGE_GEN_BASE = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline")
+IMAGE_GEN_BASE = os.path.join(REPO_ROOT, "tmp/output/20261111_045200_image_gen_baseline_flux-gemini")
 GEN_CASES_JSON = os.path.join(IMAGE_GEN_BASE, "cases.json")
 GEN_OUTPUTS = os.path.join(IMAGE_GEN_BASE, "outputs")
 GEN_IMAGES = os.path.join(IMAGE_GEN_BASE, "images")
@@ -69,12 +72,12 @@ GEN_FILE_WHITELIST = {"carousel_0.jpg", "ref_0.jpg", "ref_1.jpg"}
 AGENT_BASELINE_DIR = os.path.join(IMAGE_GEN_BASE, "agent_baseline")
 AGENT_IMG_RE = re.compile(r"^(img[1-9][0-9]*|ref_[0-9]+)\.(png|jpe?g|webp)$", re.I)
 
-# Rollout group 可视化：outputs/rl/<run>/viz/{viz_manifest.json,index.html}
+# Rollout group 可视化：tmp/output/rl/<run>/viz/{viz_manifest.json,index.html}
 # 由 code/rl/viz/build_viz.py 生成，页面为标准静态文件，data-vis 只负责托管。
-ROLLOUT_VIZ_ROOT = os.path.join(REPO_ROOT, "outputs", "rl")
+ROLLOUT_VIZ_ROOT = os.path.join(REPO_ROOT, "tmp/output", "rl")
 ROLLOUT_RUN_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
-# 训练实时指标：outputs/rl/<run>/{step_metrics.jsonl | steps/*/step_metrics.jsonl | rank*/step_metrics.jsonl}
+# 训练实时指标：tmp/output/rl/<run>/{step_metrics.jsonl | steps/*/step_metrics.jsonl | rank*/step_metrics.jsonl}
 # 可用 OUTPUTS_ROOT 环境变量指向别的 run 目录，便于以后切换。
 TRAIN_ROOT = os.environ.get("OUTPUTS_ROOT") or ROLLOUT_VIZ_ROOT
 # 大文件只读尾部，避免把页面拖垮
@@ -105,8 +108,8 @@ ALLOWED_HOST_SUFFIXES = (
 app = Flask(__name__, static_folder=None)
 
 
-EXPERIMENTS_DIR = os.path.join(REPO_ROOT, "outputs")
-PAIRS_CSV = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/feed_pairs_sampled_v2.csv")
+EXPERIMENTS_DIR = os.path.join(REPO_ROOT, "tmp/output")
+PAIRS_CSV = os.path.join(REPO_ROOT, "tmp/benchmark/20261001_20261030_feed/base_data/feed_pairs_sampled_v2.csv")
 AWEME_URLS = os.path.join(REPO_ROOT, "tmp", "cache", "data", "aweme_urls.json")
 PAIR_IMG_DIR = os.path.join(REPO_ROOT, "tmp", "cache", "data", "images")
 _pairs_cache = {}
@@ -527,12 +530,12 @@ def api_url_parse():
 
 
 # ---------------- 相关性测试结果 ----------------
-CAROUSEL_QUERY_DIR = os.path.join(REPO_ROOT, "tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query")
+CAROUSEL_QUERY_DIR = os.path.join(REPO_ROOT, "tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash")
 VAL_QUERIES_JSON = os.path.join(CAROUSEL_QUERY_DIR, "carousel_query_gen_val1000.json")
 VAL_SCORES_JSON = os.path.join(CAROUSEL_QUERY_DIR, "carousel_query_gen_val1000_scores.json")
 REL_MODELS = [
-    ("clip", "CLIP 零样本", os.path.join(REPO_ROOT, "outputs/20261106_072411_relevance_clip_baseline/predictions.csv")),
-    ("base", "相关性模型 base", os.path.join(REPO_ROOT, "outputs/20261109_075605_relevance_clip_v12/runs/best_full/predictions.csv")),
+    ("clip", "CLIP 零样本", os.path.join(REPO_ROOT, "tmp/output/20261106_072411_relevance_clip_baseline/predictions.csv")),
+    ("base", "相关性模型 base", os.path.join(REPO_ROOT, "tmp/output/20261109_075605_relevance_clip_v12/runs/best_full/predictions.csv")),
 ]
 LEVEL_ORDER = ["高相关", "中相关", "低相关", "不相关"]
 _rel_rows = None
@@ -1519,7 +1522,7 @@ def rollout_viz_page(run, rel):
 
 # ---------------------------------------------------------------------------
 # 训练实时指标（/train）
-# 约定：outputs/rl/<run>/ 下只要有 step_metrics.jsonl 就当成一个 run，支持
+# 约定：tmp/output/rl/<run>/ 下只要有 step_metrics.jsonl 就当成一个 run，支持
 #   <run>/step_metrics.jsonl              单文件多行
 #   <run>/steps/step_XXX/step_metrics.jsonl  每步一个文件（可能再套 rank*/）
 #   <run>/rank*/step_metrics.jsonl        多节点每 rank 一个文件
@@ -1830,6 +1833,979 @@ def api_train_metrics():
         "count": len(recs),
         "records": recs,
     })
+
+
+# ---------------------------------------------------------------------------
+# Image CTR 训练数据（dataset 页新增 tab）
+#
+# 数据只读：本段只读 tmp/benchmark/20260809_20261129_feed 与
+# tmp/output/20261207_081607_attr_encode，不写任何 benchmark 文件。
+# 78,947 行 tags.jsonl 在进程内算一次；签名（mtime+size）变化后重算。
+# ---------------------------------------------------------------------------
+
+FEED83 = os.path.join(REPO_ROOT, "tmp/benchmark/20260809_20261129_feed")
+IMG_CTR_FEATURE = os.path.join(FEED83, "feature")
+IMG_CTR_TAGS = os.path.join(
+    IMG_CTR_FEATURE, "20261206_attr_tags_v12_gemini-3.8-flash/tags.jsonl")
+IMG_CTR_ENCODE = os.path.join(REPO_ROOT, "tmp/output/20261207_081607_attr_encode")
+IMG_CTR_FEATURES_NPZ = os.path.join(IMG_CTR_ENCODE, "features.npz")
+IMG_CTR_PAIR_INDEX = os.path.join(IMG_CTR_ENCODE, "pair_index.npz")
+IMG_CTR_VISION = os.path.join(
+    IMG_CTR_FEATURE, "20261205_image_embedding_clip-L14/vision_emb_l14.npz")
+IMG_CTR_OCR_EMB = os.path.join(
+    IMG_CTR_FEATURE, "20261205_ocr_rapidocr/ocr_emb_l14.npz")
+IMG_CTR_OCR_STATS = os.path.join(
+    IMG_CTR_FEATURE, "20261205_ocr_rapidocr/ocr_image_stats.npz")
+IMG_CTR_OCR_FEATURES = os.path.join(
+    IMG_CTR_FEATURE, "20261205_ocr_rapidocr/ocr_features.jsonl")
+IMG_CTR_OCR_LINES = os.path.join(
+    IMG_CTR_FEATURE, "20261205_ocr_rapidocr/ocr_lines.jsonl")
+IMG_CTR_OCR_META = os.path.join(
+    IMG_CTR_FEATURE, "20261205_ocr_rapidocr/meta.json")
+IMG_CTR_PLAN_EMB = os.path.join(
+    IMG_CTR_FEATURE, "20261205_plan_emb_e0-en_b32/plan_emb_E0_en.npz")
+IMG_CTR_TEXT_EMB = os.path.join(
+    IMG_CTR_FEATURE, "20261205_text_embedding_b32/text_emb_b32.npz")
+IMG_CTR_PLAN_DIR = os.path.join(
+    IMG_CTR_FEATURE, "20261204_plan_infer_gemini-3.8-flash")
+IMG_CTR_URL_PARSE = os.path.join(
+    IMG_CTR_FEATURE, "20261204_url_parse_gemini-3.8-flash/url_parse_res.json")
+IMG_CTR_IMAGE_URLS = os.path.join(FEED83, "base_data/carousel_image_urls.json")
+IMG_CTR_UNITS = os.path.join(FEED83, "base_data/labels_v2_units.csv")
+IMG_CTR_LABELS_PAIRS = os.path.join(FEED83, "base_data/labels_v2_pairs.csv")
+IMG_CTR_PAIR_CSVS = (
+    (os.path.join(FEED83, "train_val_test/20261205_image_ctr_reward/train_pairs.csv"), "train"),
+    (os.path.join(FEED83, "train_val_test/20261205_image_ctr_reward/test_pairs.csv"), "test"),
+)
+IMG_CTR_NOTE = ("训练输入 = carousel 图 + plan；url_parse 只用于反推 plan（按上界读），"
+                "不作为训练输入。")
+
+# 23 个归因标签：key, section, group, 物理意义, 抽取方式。物理意义来自
+# _scripts/prompt_v1.py 的枚举定义与 HARD RULES/AGGREGATION/ANCHORS。
+IMG_CTR_LABELS = [
+    ("I01_subject", "image", "I", "封面主体类型：纯商品 / 手持 / 穿戴 / 人脸特写 / 全身远景 / 纯场景 / 纯文字图，只判封面",
+     "Gemini 3.8 flash 视觉审计（carousel 1–4 图，closed enum + conf）"),
+    ("I02_product_shot", "image", "I", "商品呈现方式：正面 packshot / 角度 / 使用中 / 场景中 / 材质微距 / 组合陈列 / 无商品",
+     "同上；封面判定"),
+    ("I04_scene", "image", "I", "全 carousel 多数场景：棚拍纯色 / 家居 / 户外 / 货架 / 办公 / 节日礼赠 / 运动 / 其他",
+     "同上；按可读图多数投票，平票取封面"),
+    ("I05_density", "image", "I", "全 carousel 最高视觉信息密度：极少（≤2 元素）/ 中（3–5）/ 密集（6–9）/ 杂乱（>9 或文字盖 >50%）",
+     "同上；取可读图最高密度"),
+    ("I06_text_role", "image", "I", "图内文字功能（多选 + 主角色）：价格折扣 / 促销 / 参数表 / 功效 / 成分 / 用法 / 品牌口号 / 口碑 / 教程 / 情绪梗；另有 no_text / text_no_role",
+     "同上；可读图并集，primary 取封面"),
+    ("I07_brand", "image", "I", "封面品牌露出：unknown / 无 / 纯 logo / logo+品牌名 / 包装主导",
+     "同上；只报可见 logo/wordmark，不推断品牌身份"),
+    ("I08_price_visual", "image", "I", "封面价格视觉：unknown / 无 / 纯数字 / 折扣标 / 价格+折扣 / 优惠券 / 划线对比",
+     "同上；只看图内可见价格信号"),
+    ("I09_palette", "image", "I", "封面配色：unknown / 白极简 / 暖 / 冷 / 高饱和撞色 / 暗奢 / 多彩",
+     "同上；封面判定"),
+    ("I10_quality", "image", "I", "封面制作质量：unknown / 差（压缩/破版）/ UGC（随手拍）/ 专业（棚拍修图）/ 高端（定制 art direction）",
+     "同上；按 ANCHORS 判定"),
+    ("I11_focal", "image", "I", "封面主体占画幅：unknown / 清晰 30–60% / 过小（<15%）/ 过大（>70% 或裁切）/ 无清晰主体",
+     "同上；封面判定"),
+    ("P01_selling_point", "plan", "P", "plan 声明的卖点类型（多选 + 主卖点）：价格 / 折扣 / 功效 / 参数 / 材质工艺 / 设计外观 / 口碑 / 便利 / 保障 / 新颖",
+     "Gemini 3.8 flash 只读 plan 文本；closed enum，多选按重要性排序"),
+    ("P02_selling_point_count", "plan", "P", "P01 派生卖点数量 0–5（postprocess 用 len(P01.v) 覆盖模型自报值）",
+     "确定性派生；只做 audit/analysis_only，不进主特征"),
+    ("P03_cta", "plan", "P", "plan 的 CTA：unknown / 立即购买 / 了解更多 / 限时 / 优惠券 / 进店 / 无 CTA",
+     "Gemini 3.8 flash 阅读 plan 文本"),
+    ("P04_audience", "plan", "P", "plan 目标人群：unknown / 泛人群 / 女性 / 男性 / 母婴 / 学生 / 银发 / 专业 / 宠物主；not_stated = plan 未提",
+     "同上；not_stated 与 unknown 分开编码"),
+    ("P05_tone", "plan", "P", "plan 语气：unknown / 促销 / 信息 / 情感 / 幽默 / 权威 / 紧迫",
+     "同上；权威=专家/临床，紧迫=稀缺/截止"),
+    ("P06_specificity", "plan", "P", "plan 具体程度：unknown / 只有口号 / 一个数字 / 2–3 个参数 / 参数清单",
+     "同上"),
+    ("D01_selling_point", "match", "D", "卖点在图上的可见度：可见且主视觉 / 可见次要 / 不可见 / plan 无卖点；附 matched_points",
+     "Gemini 3.8 flash 同时看 carousel 图 + plan；每条附 evidence（≤40 字符）"),
+    ("D02_price", "match", "D", "图 vs plan 价格一致性：都无 / 一致 / 冲突 / 仅图 / 仅 plan（unknown 走全零+mask）",
+     "同上；只比较图内可见价格信号与 plan 文本价格陈述"),
+    ("D03_brand", "match", "D", "图 vs plan 品牌一致性：两侧无品牌 / 一致 / 不一致；附 image_string / plan_string（不做翻译或推断）",
+     "同上；NFKC→小写→去空格/连字符后比较"),
+    ("D04_category", "match", "D", "图 vs plan 品类一致性：unknown / 一致 / 不一致 / 图不确定（analysis_only，不进主模型）",
+     "同上；品类只从 plan 用词推断，不引入外部知识"),
+    ("D05_style", "match", "D", "多图风格一致性：unknown / 统一 / 微变 / 混合 / 混乱 / 单图 NA（N=1 时 mask=0）",
+     "同上；需 ≥2 图"),
+    ("D06_redundancy", "match", "D", "多图信息冗余：unknown / 低 / 中 / 高 / 单图 NA（N=1 时 mask=0）",
+     "同上；需 ≥2 图"),
+    ("D07_coverage", "match", "D", "plan 卖点在图上覆盖率：visible=1 / partial=0.5 / absent=0，按 P01.v 平均（analysis_only）",
+     "同上；逐卖点判定后取平均"),
+]
+
+_IMG_CTR_SECTION = {"I": "image", "P": "plan", "D": "match"}
+_IMG_CTR_MASK_ORDER = [
+    "I01_subject", "I02_product_shot", "I04_scene", "I05_density", "I06_text_role",
+    "I07_brand", "I08_price_visual", "I09_palette", "I10_quality", "I11_focal",
+    "P01_selling_point", "P03_cta", "P04_audience", "P05_tone", "P06_specificity",
+    "D01_selling_point", "D02_price", "D03_brand", "D05_style", "D06_redundancy",
+    "D04_category", "D07_coverage", "P02_selling_point_count",
+]
+_OCR_STAT_NAMES = [
+    "n_lines/8", "text_area_ratio", "max_line_h", "n_chars/100", "digit_ratio",
+    "has_percent", "has_currency", "has_deal_word", "mean_conf", "max_line_w",
+    "top_y", "mean_x",
+]
+
+_img_ctr_cache = None
+_img_ctr_sig = None
+_img_ctr_lock = threading.Lock()
+
+
+def _img_ctr_label_usable(key, obj):
+    """标签是否“可用”（非 unknown / not_stated / NA / text_no_role）。
+    口径与 VALIDATION.md 的可用% 一致；failed 行由调用方整体排除。"""
+    obj = obj if isinstance(obj, dict) else {}
+    v = obj.get("v")
+    if key == "I06_text_role":
+        return not obj.get("unknown") and not obj.get("text_no_role")
+    if key == "P01_selling_point":
+        return bool(v) and not obj.get("not_stated") and not obj.get("unknown")
+    if key == "P02_selling_point_count":
+        return not obj.get("not_stated") and not obj.get("unknown")
+    if key == "P04_audience":
+        return v not in (None, "unknown") and not obj.get("not_stated")
+    if key in ("D05_style", "D06_redundancy"):
+        return v not in (None, "unknown") and not obj.get("not_applicable")
+    if key == "D07_coverage":
+        return not obj.get("not_applicable")
+    return v is not None and v != "unknown"
+
+
+_IMG_CTR_STATUS_TOKENS = frozenset(
+    ("unknown", "not_stated", "NA", "null", "no_text", "text_no_role"))
+
+
+def _img_ctr_value_token(key, obj):
+    """把一条标签归一成一个可计数的真实取值 token。
+    状态位优先（NA > unknown > not_stated > no_text > text_no_role），多值
+    标签（I06/P01）取 primary；其余取 v 本身。null/NA 不并进“其他”。"""
+    obj = obj if isinstance(obj, dict) else {}
+    if obj.get("not_applicable"):
+        return "NA"
+    if obj.get("unknown"):
+        return "unknown"
+    if obj.get("not_stated"):
+        return "not_stated"
+    if obj.get("no_text"):
+        return "no_text"
+    if obj.get("text_no_role"):
+        return "text_no_role"
+    v = obj.get("v")
+    if v is None:
+        return "null"
+    if isinstance(v, list):
+        pr = obj.get("primary")
+        if pr:
+            return str(pr)
+        return ", ".join(str(x) for x in v) if v else "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, float):
+        if v == int(v):
+            return "%d" % int(v)
+        return ("%.2f" % v).rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _img_ctr_quantiles(vals, ps=(0.1, 0.5, 0.9)):
+    """最近秩分位数（原值列表，返回与 ps 对齐的列表）。"""
+    if not vals:
+        return [None] * len(ps)
+    v = sorted(vals)
+    n = len(v)
+    return [v[max(0, min(n - 1, int(round(p * (n - 1)))))] for p in ps]
+
+
+def _img_ctr_emb_sample(path, sample):
+    """embedding npz 抽样：维度、‖v‖ min/p50/max 与首条前 4 维（float32 计算）。"""
+    out = {"keys": 0, "sampled": 0, "dim": None,
+           "norm_min": None, "norm_p50": None, "norm_max": None, "first4": None}
+    try:
+        z = np.load(path, allow_pickle=True)
+    except (OSError, ValueError):
+        return out
+    out["keys"] = len(z.files)
+    norms = []
+    for k in z.files[:sample]:
+        try:
+            a = np.asarray(z[k])
+        except (KeyError, OSError, ValueError):
+            continue
+        vec = (a.astype(np.float32) if a.ndim == 1 else a[0].astype(np.float32))
+        if out["first4"] is None:
+            out["first4"] = [round(float(x), 4) for x in vec[:4]]
+            out["dim"] = int(vec.shape[0])
+        norms.append(float(np.linalg.norm(vec)))
+    if norms:
+        out["sampled"] = len(norms)
+        out["norm_min"] = min(norms)
+        out["norm_p50"] = _img_ctr_quantiles(norms, (0.5,))[0]
+        out["norm_max"] = max(norms)
+    return out
+
+
+def _img_ctr_sig_tuple():
+    paths = [
+        IMG_CTR_TAGS, IMG_CTR_FEATURES_NPZ, IMG_CTR_PAIR_INDEX,
+        IMG_CTR_VISION, IMG_CTR_OCR_EMB, IMG_CTR_OCR_STATS, IMG_CTR_OCR_LINES,
+        IMG_CTR_PLAN_EMB, IMG_CTR_TEXT_EMB, IMG_CTR_URL_PARSE,
+        IMG_CTR_IMAGE_URLS, IMG_CTR_UNITS, IMG_CTR_LABELS_PAIRS,
+        IMG_CTR_PLAN_DIR,
+        IMG_CTR_PAIR_CSVS[0][0], IMG_CTR_PAIR_CSVS[1][0],
+    ]
+    out = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            out.append((p, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((p, None, None))
+    return tuple(out)
+
+
+def _rel(p):
+    try:
+        return os.path.relpath(p, REPO_ROOT)
+    except ValueError:
+        return p
+
+
+def _group_dims(names, values):
+    """dim_names + 一行向量 -> [{name, dims, vals}]，按 ':' 前缀分块。"""
+    out = []
+    cur = None
+    for nm, val in zip(names, values):
+        key = str(nm).split(":", 1)[0]
+        if cur is None or cur["name"] != key:
+            cur = {"name": key, "dims": [], "vals": []}
+            out.append(cur)
+        cur["dims"].append(str(nm).split(":", 1)[1] if ":" in str(nm) else str(nm))
+        try:
+            cur["vals"].append(round(float(val), 4))
+        except (TypeError, ValueError):
+            cur["vals"].append(None)
+    return out
+
+
+def _load_npz_keys(path):
+    try:
+        return set(np.load(path, allow_pickle=True).files)
+    except (OSError, ValueError):
+        return set()
+
+
+def _pair_show_click(lines, cols, pair_idx):
+    """labels_v2_pairs 的行号 == pair_idx，直接按行取 show/click。"""
+    if pair_idx is None or pair_idx < 0 or pair_idx + 1 >= len(lines):
+        return {}
+    try:
+        row = next(csv.reader([lines[pair_idx + 1].decode("utf-8-sig")]))
+    except StopIteration:
+        return {}
+    d = dict(zip(cols, row))
+    return {"show_a": _f(d.get("show_a")), "show_b": _f(d.get("show_b")),
+            "click_a": _f(d.get("click_a")), "click_b": _f(d.get("click_b"))}
+
+
+def _build_img_ctr():
+    t0 = time.time()
+    # 1) pair 归属：train/test pair 表里出现过的 aweme
+    pair_members = set()
+    for path, _split in IMG_CTR_PAIR_CSVS:
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                for r in csv.DictReader(f):
+                    pair_members.add(r.get("aweme_a") or "")
+                    pair_members.add(r.get("aweme_b") or "")
+        except OSError:
+            continue
+    pair_members.discard("")
+
+    # 2) 编码产物（mask / X / 维度名）
+    feats = np.load(IMG_CTR_FEATURES_NPZ, allow_pickle=True)
+    aweme_arr = [str(x) for x in feats["aweme"]]
+    idx_of = {a: i for i, a in enumerate(aweme_arr)}
+    X_all = feats["X"]
+    X_aux_all = feats["X_aux"]
+    MASK_all = feats["mask"]
+    dim_names = [str(x) for x in feats["dim_names"]]
+    aux_names = [str(x) for x in feats["aux_names"]]
+    mask_names = [str(x) for x in feats["mask_names"]]
+
+    # 3) 特征 key 集合（真实文件）
+    vis_keys = _load_npz_keys(IMG_CTR_VISION)
+    ocr_keys = _load_npz_keys(IMG_CTR_OCR_EMB)
+    plan_emb_keys = _load_npz_keys(IMG_CTR_PLAN_EMB)
+    text_keys = _load_npz_keys(IMG_CTR_TEXT_EMB)
+
+    # 4) 原图 URL 索引
+    try:
+        with open(IMG_CTR_IMAGE_URLS, encoding="utf-8") as f:
+            image_urls = json.load(f)
+    except (OSError, ValueError):
+        image_urls = {}
+
+    # 5) 扫 tags.jsonl：逐标签可用数 + 候选 case 打分
+    label_ok = {lab[0]: 0 for lab in IMG_CTR_LABELS}
+    label_dist_raw = {lab[0]: collections.Counter() for lab in IMG_CTR_LABELS}
+    group_cells = {"I": [0, 0], "P": [0, 0], "D": [0, 0]}
+    key_hits = {"vision": 0, "ocr": 0, "plan_emb": 0}
+    total_rows = usable_rows = failed_rows = truncated_rows = n1_rows = 0
+    candidates = []
+    tag_awemes = []
+    section_of = {lab[0]: _IMG_CTR_SECTION[lab[2]] for lab in IMG_CTR_LABELS}
+    with open(IMG_CTR_TAGS, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            total_rows += 1
+            aw = str(r.get("aweme") or "")
+            tag_awemes.append(aw)
+            if aw in vis_keys:
+                key_hits["vision"] += 1
+            if aw in ocr_keys:
+                key_hits["ocr"] += 1
+            if aw in plan_emb_keys:
+                key_hits["plan_emb"] += 1
+            if r.get("truncated"):
+                truncated_rows += 1
+            if int(r.get("n_imgs") or 0) == 1:
+                n1_rows += 1
+            if r.get("parse_status") == "failed":
+                failed_rows += 1
+                continue
+            usable_rows += 1
+            tgs = r.get("tags") or {}
+            cnt = 0
+            for lab, _sec, grp, _m, _me in IMG_CTR_LABELS:
+                obj = (tgs.get(section_of[lab]) or {}).get(lab)
+                ok = _img_ctr_label_usable(lab, obj)
+                label_ok[lab] += int(ok)
+                group_cells[grp][0] += int(ok)
+                group_cells[grp][1] += 1
+                label_dist_raw[lab][_img_ctr_value_token(lab, obj)] += 1
+                cnt += int(ok)
+            # case 条件
+            if r.get("truncated") or int(r.get("n_imgs") or 0) < 2:
+                continue
+            if aw not in pair_members:
+                continue
+            plan_obj = tgs.get("plan") or {}
+            p01 = plan_obj.get("P01_selling_point") or {}
+            p04 = plan_obj.get("P04_audience") or {}
+            if not _img_ctr_label_usable("P01_selling_point", p01):
+                continue
+            if not _img_ctr_label_usable("P04_audience", p04):
+                continue
+            emb = int(aw in vis_keys) + int(aw in ocr_keys) + int(aw in plan_emb_keys)
+            candidates.append((cnt, emb, int(r.get("n_imgs") or 0), aw,
+                               str(r.get("campaign_id") or "")))
+
+    candidates.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+    chosen = []
+    seen_camps = set()
+    for cand in candidates:
+        if cand[4] and cand[4] in seen_camps:
+            continue
+        chosen.append(cand[3])
+        seen_camps.add(cand[4])
+        if len(chosen) == 2:
+            break
+    if len(chosen) < 2:
+        for cand in candidates:
+            if cand[3] not in chosen:
+                chosen.append(cand[3])
+            if len(chosen) == 2:
+                break
+
+    # 6) 第二遍只取选中 case 的 tags 行（substring 预筛，避免全量 json）
+    want = set(chosen)
+    chosen_rows = {}
+    if want:
+        needles = ['"aweme": "%s"' % a for a in want]
+        with open(IMG_CTR_TAGS, encoding="utf-8") as f:
+            for line in f:
+                if any(n in line for n in needles):
+                    r = json.loads(line)
+                    if str(r.get("aweme")) in want:
+                        chosen_rows[str(r["aweme"])] = r
+                    if len(chosen_rows) == len(want):
+                        break
+
+    # 7) 为选中 aweme 挑一条真实 pair：优先 is_ctr20=1、对手有图、CTR 差距大
+    pair_cands = {aw: [] for aw in chosen}
+    for path, split in IMG_CTR_PAIR_CSVS:
+        try:
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                for r in csv.DictReader(f):
+                    for side in ("a", "b"):
+                        aw = r.get("aweme_" + side) or ""
+                        if aw in pair_cands:
+                            pair_cands[aw].append((split, dict(r)))
+        except OSError:
+            continue
+
+    try:
+        raw = open(IMG_CTR_LABELS_PAIRS, "rb").read().split(b"\n")
+        pair_cols = next(csv.reader([raw[0].decode("utf-8-sig")]))
+    except (OSError, StopIteration):
+        raw, pair_cols = [], []
+
+    pair_choice = {}
+    for aw in chosen:
+        best = None
+        for split, pr in pair_cands.get(aw, []):
+            try:
+                pidx = int(pr.get("pair_idx") or -1)
+            except (TypeError, ValueError):
+                pidx = -1
+            sc = _pair_show_click(raw, pair_cols, pidx) if raw else {}
+            show_a, show_b = sc.get("show_a"), sc.get("show_b")
+            click_a, click_b = sc.get("click_a"), sc.get("click_b")
+            ctr_a = (click_a / show_a) if (show_a and click_a is not None and show_a > 0) else None
+            ctr_b = (click_b / show_b) if (show_b and click_b is not None and show_b > 0) else None
+            opp = pr.get("aweme_b") if pr.get("aweme_a") == aw else pr.get("aweme_a")
+            both_show = bool(show_a and show_b)
+            opp_urls = len(image_urls.get(opp) or [])
+            gap = abs(ctr_a - ctr_b) if (ctr_a is not None and ctr_b is not None) else -1
+            score = (1 if pr.get("is_ctr20") == "1" else 0, 1 if opp_urls else 0,
+                     1 if both_show else 0, gap, -pidx)
+            if best is None or score > best[0]:
+                best = (score, split, pr, sc, opp, opp_urls, ctr_a, ctr_b)
+        if best:
+            pair_choice[aw] = best
+
+    # 8) OCR 原始行：全量扫一遍，同时取每图行数分布与 2 条真实文本示例，
+    #    并缓存选中 case 的封面行（idx=0 优先）
+    ocr_lines = {}
+    ocr_line_counts = []
+    ocr_text_examples = []
+    try:
+        with open(IMG_CTR_OCR_LINES, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                try:
+                    ocr_line_counts.append(int(r.get("n") or 0))
+                except (TypeError, ValueError):
+                    ocr_line_counts.append(0)
+                if len(ocr_text_examples) < 2:
+                    t = (r.get("text") or "").strip()
+                    if t:
+                        ocr_text_examples.append(t[:60] + ("…" if len(t) > 60 else ""))
+                aw = str(r.get("aweme"))
+                if aw in want and (aw not in ocr_lines or int(r.get("idx") or 0) == 0):
+                    ocr_lines[aw] = r
+    except OSError:
+        pass
+
+    # 9) 汇总覆盖率上下文：title embedding（按 unit 文本）与 url_parse（按 unit URL）
+    title_cov = {"hit": 0, "den": 0}
+    url_cov = {"hit": 0, "den": 0, "pages": 0}
+    url_stats = {"pages": 0, "with_name": 0, "with_price": 0, "examples": []}
+    try:
+        titles, urls = set(), set()
+        with open(IMG_CTR_UNITS, newline="", encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                titles.add((r.get("title") or "").strip() or "[FEED]")
+                u = normalize_url(r.get("external_url") or "")
+                if u:
+                    urls.add(u)
+        title_cov = {"hit": len(titles & text_keys), "den": len(titles)}
+        url_cov["den"] = len(urls)
+        try:
+            with open(IMG_CTR_URL_PARSE, encoding="utf-8") as f:
+                up = json.load(f)
+            up_results = up.get("results") or {}
+            up_keys = set(up_results.keys())
+            url_cov["pages"] = len(up_keys)
+            url_cov["hit"] = len(urls & up_keys)
+            # 真实商品名/价格示例（with_name / with_price 计数）
+            name_only = []
+            url_stats["pages"] = len(up_results)
+            for _u, rec in up_results.items():
+                prod = (rec or {}).get("product") or {}
+                nm = (prod.get("name") or "").strip()
+                price = prod.get("price") or {}
+                amt = price.get("amount")
+                if nm:
+                    url_stats["with_name"] += 1
+                if amt is not None:
+                    url_stats["with_price"] += 1
+                if (nm and amt is not None and amt
+                        and len(url_stats["examples"]) < 2):
+                    cur = price.get("currency") or ""
+                    url_stats["examples"].append(
+                        "%s — %s %s" % (nm[:70], amt, cur))
+                elif nm and len(name_only) < 2:
+                    name_only.append(nm[:90])
+            if len(url_stats["examples"]) < 2:
+                url_stats["examples"] += name_only[:2 - len(url_stats["examples"])]
+        except (OSError, ValueError):
+            pass
+    except OSError:
+        pass
+
+    ocr_meta = {}
+    try:
+        with open(IMG_CTR_OCR_META, encoding="utf-8") as f:
+            ocr_meta = json.load(f)
+    except (OSError, ValueError):
+        pass
+    ocr_counts = ocr_meta.get("counts") or {}
+    ocr_images = ocr_counts.get("images") or 0
+    ocr_text_images = ocr_counts.get("images_with_text") or 0
+
+    # 9b) 取值示例 / 取值分布：并入缓存构建，一次算完
+    def _fmt_n(n):
+        return format(int(n), ",")
+
+    def _f4(x):
+        return "—" if x is None else "%.4f" % x
+
+    demo_by_key, dist_by_key = {}, {}
+    for lab, _sec, _grp, _m, _me in IMG_CTR_LABELS:
+        items = sorted(label_dist_raw[lab].items(), key=lambda kv: (-kv[1], kv[0]))
+        distinct = len(items)
+        shown = items if distinct <= 12 else items[:8]
+        other = sum(c for _k, c in items[8:]) if distinct > 12 else 0
+        values = [{"value": k, "count": c,
+                   "pct": round(c * 100.0 / usable_rows, 2) if usable_rows else 0.0,
+                   "status": k in _IMG_CTR_STATUS_TOKENS}
+                  for k, c in shown]
+        if distinct > 12:
+            values.append({"value": "其他", "count": other,
+                           "pct": round(other * 100.0 / usable_rows, 2) if usable_rows else 0.0,
+                           "status": False, "other": True})
+        dist_by_key[lab] = {"kind": "categorical", "den": usable_rows,
+                            "unit": "行", "distinct": distinct,
+                            "shown": len(shown), "other": other,
+                            "values": values}
+        demo_by_key[lab] = ["%s (%s)" % (k, _fmt_n(c)) for k, c in items[:3]]
+
+    # embedding 抽样（‖v‖ 用 float32 实测）
+    img_emb = _img_ctr_emb_sample(IMG_CTR_VISION, 1000)
+    plan_emb_stat = _img_ctr_emb_sample(IMG_CTR_PLAN_EMB, 500)
+    text_emb_stat = _img_ctr_emb_sample(IMG_CTR_TEXT_EMB, 500)
+    for key, st, unit_note, path_note in (
+            ("image_embedding", img_emb, "图", "float16 · 每图 1 行"),
+            ("plan_embedding", plan_emb_stat, "段", "float16 · ≤8 段/plan"),
+            ("text_embedding", text_emb_stat, "条", "float16 · 每文本 1 行")):
+        if not st["sampled"] or not st["first4"]:
+            demo_by_key[key] = ["未取到 embedding 样本"]
+            dist_by_key[key] = {"kind": "compact", "den": st["keys"],
+                                "unit": unit_note,
+                                "rows": [{"k": "npz key 数", "v": _fmt_n(st["keys"])}]}
+            continue
+        norms = "min %s / p50 %s / max %s" % (
+            _f4(st["norm_min"]), _f4(st["norm_p50"]), _f4(st["norm_max"]))
+        f4s = "[%s]" % ", ".join("%.4f" % x for x in st["first4"])
+        extra_note = ""
+        if key == "image_embedding":
+            extra_note = "dim=%d · float16 · 每图 1 行" % st["dim"]
+        elif key == "plan_embedding":
+            extra_note = "dim=%d · float16 · ≤8 段/plan" % st["dim"]
+        else:
+            extra_note = "dim=%d · float16 · %s 条文本" % (st["dim"], _fmt_n(st["keys"]))
+        demo_by_key[key] = [
+            extra_note,
+            "‖v‖ 抽样 %s: %s" % (_fmt_n(st["sampled"]), norms),
+            "v[:4]=%s" % f4s,
+        ]
+        dist_by_key[key] = {"kind": "compact", "den": st["keys"], "unit": unit_note,
+                            "rows": [
+                                {"k": "维度", "v": "%dd · %s" % (st["dim"], path_note)},
+                                {"k": "‖v‖（抽样 %s 条）" % _fmt_n(st["sampled"]), "v": norms},
+                                {"k": "首条 v[:4]", "v": f4s},
+                            ]}
+
+    # OCR：每图行数分位数 + 有文字图占比 + 真实文本示例
+    ocr_p10, ocr_p50, ocr_p90 = _img_ctr_quantiles(ocr_line_counts)
+    ocr_has_pct = (100.0 * ocr_text_images / ocr_images) if ocr_images else 0.0
+    ocr_rows = []
+    if ocr_p10 is not None:
+        ocr_rows.append({"k": "每图 OCR 行数 p10/p50/p90",
+                         "v": "%s / %s / %s" % (ocr_p10, ocr_p50, ocr_p90)})
+    ocr_rows.append({"k": "有文字图",
+                     "v": "%s/%s（%.2f%%）" % (_fmt_n(ocr_text_images),
+                                              _fmt_n(ocr_images), ocr_has_pct)})
+    ocr_rich = ((ocr_meta.get("ocr_rich_npz") or {}).get("emb") or {})
+    if ocr_rich.get("rows"):
+        ocr_rows.append({"k": "OCR 文本向量",
+                         "v": "768d · 非零行 %s/%s" % (
+                             _fmt_n(ocr_rich.get("nonzero_rows") or 0),
+                             _fmt_n(ocr_rich.get("rows")))})
+    ocr_demo = []
+    if ocr_p10 is not None:
+        ocr_demo.append("每图 OCR 行数 p10=%s / p50=%s / p90=%s（n=%s 图）" % (
+            ocr_p10, ocr_p50, ocr_p90, _fmt_n(len(ocr_line_counts))))
+    ocr_demo.append("有文字图 %s/%s（%.2f%%）" % (
+        _fmt_n(ocr_text_images), _fmt_n(ocr_images), ocr_has_pct))
+    ocr_demo += ["「%s」" % t for t in ocr_text_examples[:2]]
+    demo_by_key["ocr"] = ocr_demo
+    dist_by_key["ocr"] = {"kind": "compact", "den": len(ocr_line_counts),
+                          "unit": "图", "rows": ocr_rows}
+
+    # plan 文本：字符长度分位数（plan 目录在 FUSE 上，单文件 ~80ms，
+    # 按 aweme 排序等距抽样 128 个真实 plan）
+    plan_lens = []
+    plan_examples = []
+    if tag_awemes:
+        ordered = sorted(tag_awemes)
+        n_sample = 128
+        step = max(1, len(ordered) // n_sample)
+        for aw in ordered[::step][:n_sample]:
+            try:
+                with open(os.path.join(IMG_CTR_PLAN_DIR, aw + ".json"),
+                          encoding="utf-8") as f:
+                    pj = json.load(f)
+            except (OSError, ValueError):
+                continue
+            t = pj.get("plan") or ""
+            plan_lens.append(len(t))
+            if t and len(plan_examples) < 2:
+                plan_examples.append(t[:60] + ("…" if len(t) > 60 else ""))
+    plan_p10, plan_p50, plan_p90 = _img_ctr_quantiles(plan_lens)
+    plan_demo = []
+    plan_rows = []
+    if plan_p10 is not None:
+        plan_demo.append("plan 字符长度 p10=%s / p50=%s / p90=%s（抽样 %s / %s 个）" % (
+            plan_p10, plan_p50, plan_p90, _fmt_n(len(plan_lens)), _fmt_n(len(tag_awemes))))
+        plan_rows.append({"k": "plan 字符长度 p10/p50/p90",
+                          "v": "%s / %s / %s" % (plan_p10, plan_p50, plan_p90)})
+        plan_rows.append({"k": "抽样", "v": "%s / %s 个 plan（按 aweme 等距）" % (
+            _fmt_n(len(plan_lens)), _fmt_n(len(tag_awemes)))})
+    plan_demo += ["「%s」" % t for t in plan_examples[:2]]
+    demo_by_key["plan_text"] = plan_demo
+    dist_by_key["plan_text"] = {"kind": "compact", "den": len(plan_lens),
+                                "unit": "个", "rows": plan_rows}
+
+    # url_parse：真实商品名/价格示例 + 页面级计数
+    url_demo = list(url_stats["examples"][:2])
+    url_demo.append("页面 %s 页 · 有商品名 %s · 有价格 %s" % (
+        _fmt_n(url_stats["pages"]), _fmt_n(url_stats["with_name"]),
+        _fmt_n(url_stats["with_price"])))
+    demo_by_key["url_parse"] = url_demo
+    dist_by_key["url_parse"] = {"kind": "compact", "den": url_stats["pages"],
+        "unit": "页", "rows": [
+            {"k": "页面数", "v": _fmt_n(url_stats["pages"])},
+            {"k": "有商品名", "v": "%s（%.2f%%）" % (
+                _fmt_n(url_stats["with_name"]),
+                100.0 * url_stats["with_name"] / url_stats["pages"] if url_stats["pages"] else 0.0)},
+            {"k": "有价格", "v": "%s（%.2f%%）" % (
+                _fmt_n(url_stats["with_price"]),
+                100.0 * url_stats["with_price"] / url_stats["pages"] if url_stats["pages"] else 0.0)},
+        ]}
+
+    # 10) 特征行 & 分组统计条
+    label_dims = {}
+    for nm in dim_names:
+        lab = nm.split(":", 1)[0]
+        label_dims[lab] = label_dims.get(lab, 0) + 1
+    for nm in aux_names:
+        lab = nm.split(":", 1)[0]
+        label_dims[lab] = label_dims.get(lab, 0) + 1
+
+    features = []
+    for lab, sec, grp, meaning, method in IMG_CTR_LABELS:
+        ok = label_ok[lab]
+        features.append({
+            "key": lab, "kind": "label", "group": grp, "section": sec,
+            "name": lab, "meaning": meaning, "method": method,
+            "dims": label_dims.get(lab),
+            "coverage": (ok / usable_rows) if usable_rows else None,
+            "coverage_num": ok, "coverage_den": usable_rows,
+            "path": "%s + %s" % (_rel(IMG_CTR_TAGS), _rel(IMG_CTR_FEATURES_NPZ)),
+        })
+
+    def _cov(num, den):
+        return (num / den) if den else None
+
+    extra = [
+        ("image_embedding", "图像 embedding（CLIP-L/14）", "embedding",
+         "冻结视觉表征：每图 768d、L2 归一化；训练侧按集左对齐补零到 8 行 + mask（封面通常为第 0 行）",
+         "签名 URL 下载 → RGB、最长边 448px / JPEG q92 → CLIP-L/14 processor（Resize 224 + CenterCrop + 归一化）→ GPU fp16 → L2 → float16",
+         _rel(IMG_CTR_VISION), "768d/图",
+         _cov(key_hits["vision"], total_rows), key_hits["vision"], total_rows),
+        ("ocr", "OCR 文字量特征（RapidOCR）", "ocr",
+         "图内文字：每图 3 维 [√文字面积占比, has_text, heavy_text]；carousel 输出 mean+cover=6d；另有 12d 逐图统计与 OCR 文本 CLIP 768d 向量",
+         "rapidocr_onnxruntime 1.4.4（PP-OCRv4 det+rec，关闭方向分类，conf<0.6 丢弃）→ 文字框面积/字符数 → has_text(area≥0.005 且 alnum≥4) / heavy_text(area≥0.03) → CLIP-L/14 文本塔编码 OCR 文本",
+         "%s / ocr_lines.jsonl / ocr_image_stats.npz / ocr_emb_l14.npz" % _rel(IMG_CTR_OCR_FEATURES),
+         "3d/图 + 6d/carousel + 12d/图 + 768d/图",
+         _cov(key_hits["ocr"], total_rows), key_hits["ocr"], total_rows),
+        ("plan_text", "plan 文本（plan_infer）", "plan",
+         "反推的广告 plan（英文段落）+ 逐图生成 prompt；是 P 类标签与 D 类双侧比较的唯一文本来源",
+         "gemini-3.8-flash 看 carousel 图 + url_parse 落地页事实 + 假定 query → 反推 plan 与 imgs.*.prompt；temperature=0.4、不可复现，_pp_rev=2",
+         _rel(IMG_CTR_PLAN_DIR) + "/<aweme>.json",
+         "文本",
+         _cov(key_hits["plan_emb"], total_rows), key_hits["plan_emb"], total_rows),
+        ("plan_embedding", "plan embedding（CLIP-B/32 512d）", "embedding",
+         "plan 的文本序列向量：query 1 段 + plan 按句 + 每图 prompt，最多 8 段；每段 512d、L2 归一化，训练侧用变长 mask",
+         "chunks_of 切段（≤8）→ openai/clip-vit-base-patch32 文本塔 padding/truncation max_len=64 → L2 → float16（CPU）",
+         _rel(IMG_CTR_PLAN_EMB), "512d × ≤8 段",
+         _cov(len(plan_emb_keys & set(aweme_arr)), len(aweme_arr)), len(plan_emb_keys & set(aweme_arr)), len(aweme_arr)),
+        ("text_embedding", "title / query 文本 embedding（CLIP-B/32 512d）", "embedding",
+         "标题文本向量（key=原始文本字符串，空串记 [FEED]）；83d query 全为空，只覆盖 title",
+         "openai/clip-vit-base-patch32 文本塔：pooler_output @ text_projection → 512d、L2、float16；同一字符串只存一份",
+         _rel(IMG_CTR_TEXT_EMB), "512d/文本",
+         _cov(title_cov["hit"], title_cov["den"]), title_cov["hit"], title_cov["den"]),
+        ("url_parse", "url_parse 落地页解析（仅反推 plan）", "urlparse",
+         "落地页商品名/品牌/类目/价格/卖点与图片 caption/OCR；只给 plan 反推提供事实上界，不作为训练输入",
+         "Playwright + Chromium 渲染 → gemini-3.8-flash 结构化抽取；逐 URL 缓存；strong 3,135 / with_name 14,522 / with_price 2,859",
+         _rel(IMG_CTR_URL_PARSE), "结构化 JSON",
+         _cov(url_cov["hit"], url_cov["den"]), url_cov["hit"], url_cov["den"]),
+    ]
+    for key, name, kind, meaning, method, path, dims, cov, num, den in extra:
+        features.append({
+            "key": key, "kind": kind, "group": kind, "section": "feature",
+            "name": name, "meaning": meaning, "method": method, "dims": dims,
+            "coverage": cov, "coverage_num": num, "coverage_den": den, "path": path,
+        })
+
+    # 取值示例 / 取值分布并入每一行特征（分类标签 23 行 + 非分类 6 行）
+    for f in features:
+        f["demo"] = demo_by_key.get(f["key"], [])
+        f["distribution"] = dist_by_key.get(f["key"])
+
+    groups = [
+        {"key": "I", "name": "归因 I（图侧 10 标签）", "coverage": _cov(*group_cells["I"]),
+         "num": group_cells["I"][0], "den": group_cells["I"][1],
+         "desc": "carousel 图 → 10 个视觉归因标签（cell 级可用率）"},
+        {"key": "P", "name": "归因 P（plan 侧 6 标签）", "coverage": _cov(*group_cells["P"]),
+         "num": group_cells["P"][0], "den": group_cells["P"][1],
+         "desc": "plan 文本 → 6 个 plan 归因标签（cell 级可用率）"},
+        {"key": "D", "name": "归因 D（双侧 7 标签）", "coverage": _cov(*group_cells["D"]),
+         "num": group_cells["D"][0], "den": group_cells["D"][1],
+         "desc": "image × plan 一致性（cell 级可用率；D05/D06 单图 NA）"},
+        {"key": "image_embedding", "name": "图像 embedding", "coverage": _cov(key_hits["vision"], total_rows),
+         "num": key_hits["vision"], "den": total_rows, "desc": "tags aweme 在 vision npz 中的 key 覆盖（aweme 级）"},
+        {"key": "ocr", "name": "OCR", "coverage": _cov(key_hits["ocr"], total_rows),
+         "num": key_hits["ocr"], "den": total_rows, "desc": "tags aweme 在 OCR npz 中的 key 覆盖（aweme 级）"},
+        {"key": "plan_embedding", "name": "plan 文本 / embedding", "coverage": _cov(key_hits["plan_emb"], total_rows),
+         "num": key_hits["plan_emb"], "den": total_rows, "desc": "plan_infer / plan_emb key 覆盖（aweme 级）"},
+        {"key": "text_embedding", "name": "title 文本 embedding", "coverage": _cov(title_cov["hit"], title_cov["den"]),
+         "num": title_cov["hit"], "den": title_cov["den"], "desc": "unit 标题文本在 text_emb_b32 的 key 覆盖（文本级）"},
+        {"key": "url_parse", "name": "url_parse（仅反推 plan）", "coverage": _cov(url_cov["hit"], url_cov["den"]),
+         "num": url_cov["hit"], "den": url_cov["den"],
+         "desc": "unit external_url 归一化后命中 url_parse 的比例（URL 级；共 %d 页）" % url_cov["pages"]},
+    ]
+
+    # 11) 组装两个 case
+    cases = []
+    for aw in chosen:
+        row = chosen_rows.get(aw)
+        if not row:
+            continue
+        fi = idx_of.get(aw)
+        tgs = row.get("tags") or {}
+        evidence = row.get("evidence") or {}
+        labels_out = []
+        for lab, sec, grp, meaning, method in IMG_CTR_LABELS:
+            obj = (tgs.get(sec) or {}).get(lab) or {}
+            labels_out.append({
+                "key": lab, "section": sec, "group": grp, "meaning": meaning,
+                "v": obj.get("v"), "primary": obj.get("primary"), "conf": obj.get("conf"),
+                "unknown": bool(obj.get("unknown")),
+                "not_stated": bool(obj.get("not_stated")),
+                "not_applicable": bool(obj.get("not_applicable")),
+                "no_text": bool(obj.get("no_text")),
+                "text_no_role": bool(obj.get("text_no_role")),
+                "matched_points": obj.get("matched_points"),
+                "image_string": obj.get("image_string"),
+                "plan_string": obj.get("plan_string"),
+                "K": obj.get("K"),
+                "usable": _img_ctr_label_usable(lab, obj),
+                "evidence": evidence.get(lab.split("_")[0]) if sec == "match" else None,
+                "dims": label_dims.get(lab),
+            })
+
+        plan_obj, plan_err = {}, None
+        try:
+            with open(os.path.join(IMG_CTR_PLAN_DIR, aw + ".json"), encoding="utf-8") as f:
+                plan_obj = json.load(f)
+        except (OSError, ValueError) as e:
+            plan_err = str(e)[:160]
+        imgs_prompts = []
+        raw_imgs = plan_obj.get("imgs") if isinstance(plan_obj, dict) else None
+        if isinstance(raw_imgs, dict):
+            def _ik(kv):
+                m = re.search(r"([0-9]+)", str(kv[0]))
+                return int(m.group(1)) if m else 10 ** 6
+            for k, v in sorted(raw_imgs.items(), key=_ik):
+                if isinstance(v, dict):
+                    imgs_prompts.append({"key": str(k), "prompt": v.get("prompt") or ""})
+
+        masks = []
+        blocks = aux_blocks = []
+        if fi is not None:
+            masks = [{"name": mask_names[i], "v": int(MASK_all[fi, i])}
+                     for i in range(len(mask_names))]
+            blocks = _group_dims(dim_names, X_all[fi])
+            aux_blocks = _group_dims(aux_names, X_aux_all[fi])
+
+        emb = {"vision": None, "plan": None, "ocr_stats": None, "ocr_emb": None}
+        try:
+            v = np.load(IMG_CTR_VISION, allow_pickle=True)[aw]
+            v0 = v[0].astype(np.float32)
+            emb["vision"] = {"shape": list(v.shape), "dim": int(v.shape[1]),
+                             "dtype": str(v.dtype), "unit_norm_ok": abs(float(np.linalg.norm(v0)) - 1) < 1e-2,
+                             "norm0": round(float(np.linalg.norm(v0)), 4),
+                             "sample": [round(float(x), 4) for x in v0[:8]]}
+        except (KeyError, OSError, ValueError):
+            pass
+        try:
+            p = np.load(IMG_CTR_PLAN_EMB, allow_pickle=True)[aw]
+            p0 = p[0].astype(np.float32)
+            emb["plan"] = {"shape": list(p.shape), "dim": int(p.shape[1]),
+                           "dtype": str(p.dtype), "norm0": round(float(np.linalg.norm(p0)), 4),
+                           "sample": [round(float(x), 4) for x in p0[:8]]}
+        except (KeyError, OSError, ValueError):
+            pass
+        try:
+            s = np.load(IMG_CTR_OCR_STATS, allow_pickle=True)[aw].astype(np.float32)
+            emb["ocr_stats"] = {"shape": list(s.shape),
+                                "names": _OCR_STAT_NAMES,
+                                "mean": [round(float(x), 4) for x in s.mean(0)],
+                                "cover": [round(float(x), 4) for x in s[0]]}
+        except (KeyError, OSError, ValueError):
+            pass
+        try:
+            o = np.load(IMG_CTR_OCR_EMB, allow_pickle=True)[aw]
+            emb["ocr_emb"] = {"shape": list(o.shape), "dim": int(o.shape[1]),
+                              "nonzero_rows": int((np.abs(o.astype(np.float32)).sum(1) > 0).sum())}
+        except (KeyError, OSError, ValueError):
+            pass
+
+        ocr_first = None
+        ol = ocr_lines.get(aw)
+        if ol:
+            ocr_first = {"idx": ol.get("idx"), "n": ol.get("n"), "conf": ol.get("conf"),
+                         "text": (ol.get("text") or "")[:400],
+                         "lines": [{"t": x.get("t"), "c": x.get("c")}
+                                   for x in (ol.get("lines") or [])[:6]]}
+
+        pair = None
+        best = pair_choice.get(aw)
+        if best:
+            _score, split, pr, sc, opp, opp_urls, ctr_a, ctr_b = best
+            side = "a" if pr.get("aweme_a") == aw else "b"
+            pair = {
+                "split": split, "pair_idx": pr.get("pair_idx"),
+                "campaign_id": pr.get("campaign_id"),
+                "date_a": pr.get("date_a"), "date_b": pr.get("date_b"),
+                "aweme_a": pr.get("aweme_a"), "aweme_b": pr.get("aweme_b"),
+                "side_of_case": side, "opponent": opp,
+                "opponent_urls": (image_urls.get(opp) or [])[:8],
+                "show_a": sc.get("show_a"), "show_b": sc.get("show_b"),
+                "click_a": sc.get("click_a"), "click_b": sc.get("click_b"),
+                "ctr_a": ctr_a, "ctr_b": ctr_b,
+                "is_ctr20": pr.get("is_ctr20"), "y_ctr20": pr.get("y_ctr20"),
+                "bt_n": pr.get("bt_n"), "period": pr.get("period"),
+            }
+
+        cases.append({
+            "aweme": aw,
+            "campaign_id": row.get("campaign_id"),
+            "n_imgs": row.get("n_imgs"),
+            "n_images_true": row.get("n_images_true"),
+            "truncated": bool(row.get("truncated")),
+            "parse_status": row.get("parse_status"),
+            "image_urls": (image_urls.get(aw) or [])[:8],
+            "plan": {
+                "text": plan_obj.get("plan") if isinstance(plan_obj, dict) else None,
+                "query": plan_obj.get("query") if isinstance(plan_obj, dict) else None,
+                "model": ((plan_obj.get("gen") or {}).get("model") if isinstance(plan_obj, dict) else None),
+                "n_images_true": plan_obj.get("n_images_true") if isinstance(plan_obj, dict) else None,
+                "truncated": bool(plan_obj.get("truncated")) if isinstance(plan_obj, dict) else None,
+                "imgs": imgs_prompts,
+                "error": plan_err,
+            },
+            "labels": labels_out,
+            "mask": masks,
+            "blocks": blocks,
+            "aux_blocks": aux_blocks,
+            "per_image": row.get("per_image") or [],
+            "emb": emb,
+            "ocr_first": ocr_first,
+            "pair": pair,
+        })
+
+    stats = {
+        "rows": total_rows,
+        "usable": usable_rows,
+        "failed": failed_rows,
+        "truncated": truncated_rows,
+        "truncated_pct": _cov(truncated_rows, total_rows),
+        "n1": n1_rows,
+        "n1_pct": _cov(n1_rows, total_rows),
+        "labels": len(IMG_CTR_LABELS),
+        "main_dims": int(X_all.shape[1]),
+        "aux_dims": int(X_aux_all.shape[1]),
+        "mask_dims": len(mask_names),
+        "url_parse_pages": url_cov["pages"],
+        "ocr_images": ocr_images,
+        "ocr_text_images": ocr_text_images,
+        "ocr_has_text_pct": _cov(ocr_text_images, ocr_images),
+        "pairs_train": None,
+        "pairs_test": None,
+        "build_seconds": round(time.time() - t0, 2),
+        "tags_path": _rel(IMG_CTR_TAGS),
+        "encode_path": _rel(IMG_CTR_ENCODE),
+    }
+    try:
+        for path, split in IMG_CTR_PAIR_CSVS:
+            with open(path, "rb") as f:
+                stats["pairs_" + split] = max(0, f.read().count(b"\n") - 1)
+    except OSError:
+        pass
+
+    return {
+        "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "note": IMG_CTR_NOTE,
+        "stats": stats,
+        "groups": groups,
+        "features": features,
+        "cases": cases,
+        "selection": {
+            "criteria": [
+                "truncated=false", "n_imgs>=2", "plan 非空（P01 有卖点且 not_stated=false）",
+                "P04_audience 为真实人群（非 unknown / not_stated）",
+                "在 train_pairs 或 test_pairs 中有 pair 记录",
+                "按 23 标签可用数 → embedding 覆盖 → 图数 排序取前 2（campaign 不重复）",
+            ],
+            "candidates": len(candidates),
+            "chosen": chosen,
+        },
+    }
+
+
+def img_ctr_data():
+    global _img_ctr_cache, _img_ctr_sig
+    sig = _img_ctr_sig_tuple()
+    if _img_ctr_cache is not None and sig == _img_ctr_sig:
+        return _img_ctr_cache
+    with _img_ctr_lock:
+        sig = _img_ctr_sig_tuple()
+        if _img_ctr_cache is not None and sig == _img_ctr_sig:
+            return _img_ctr_cache
+        data = _build_img_ctr()
+        _img_ctr_cache, _img_ctr_sig = data, sig
+        return data
+
+
+@app.get("/api/img_ctr/summary")
+def api_img_ctr_summary():
+    d = img_ctr_data()
+    return jsonify({k: d[k] for k in
+                    ("generated", "note", "stats", "groups", "features", "selection")})
+
+
+@app.get("/api/img_ctr/cases")
+def api_img_ctr_cases():
+    d = img_ctr_data()
+    return jsonify({"generated": d["generated"], "note": d["note"],
+                    "cases": d["cases"], "selection": d["selection"]})
 
 
 if __name__ == "__main__":

@@ -18,11 +18,11 @@
 
 CLI：
   # 单条（T1 的 <cid>.json + 图片目录）
-  python3 code/reward/score_carousel.py \
+  python3 -m code.reward.score_carousel \
       --case-json <agent_baseline/<run>/<cid>.json> --images <agent_baseline/<run>/<cid>>
 
   # 批量回填 rewards 字段（已有 rewards 的 case 默认跳过，--force 重打）
-  python3 code/reward/score_carousel.py --run-dir <agent_baseline/<run>> --workers 2
+  python3 -m code.reward.score_carousel --run-dir <agent_baseline/<run>> --workers 2
 
 环境变量（全部有默认值）：
   QWEN27B_MODEL / BADCASE_QWEN_MODEL   27B 权重目录（默认 /mnt/local/localcache00/qwen38）
@@ -57,11 +57,10 @@ if os.environ.get("SCORE_ALLOW_QWEN_FAST_PATH") != "1":
     os.environ["QWEN_FAST_PATH"] = "0"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-REWARD_DIR = Path(__file__).resolve().parent
-BASE = REPO_ROOT / "tmp/benchmark/carousel_reward/20261001_20261030_feed"
-IMAGE_GEN_BASE = BASE / "image_gen_baseline"
+BASE = REPO_ROOT / "tmp/benchmark/20261001_20261030_feed"
+IMAGE_GEN_BASE = REPO_ROOT / "tmp/output/20261111_045200_image_gen_baseline_flux-gemini"
 DEFAULT_CASES_JSON = IMAGE_GEN_BASE / "cases.json"
-OUTPUTS_DIR = REPO_ROOT / "outputs"
+OUTPUTS_DIR = REPO_ROOT / "tmp/output"
 
 # ---------------------------------------------------------------------------
 # 选定的训练产物（README「三路 reward 统一入口」一节有指标与口径）
@@ -70,12 +69,6 @@ OUTPUTS_DIR = REPO_ROOT / "outputs"
 DEFAULT_CTR_RUN = "20261104_120012_big2_v1_pool"
 DEFAULT_CTR_CKPT = OUTPUTS_DIR / DEFAULT_CTR_RUN / "ckpt.pt"
 DEFAULT_CTR_CLIP = "openai/clip-vit-large-patch14"
-
-# Relevance：hard_neg（最新 hard-mining run 里多图 acc 最优：0.6848，+1.39pp vs control）
-DEFAULT_RELEVANCE_CKPT = (
-    OUTPUTS_DIR / "20261110_041953_relevance_clip_hard" / "runs" / "hard_neg" / "best.pt"
-)
-DEFAULT_RELEVANCE_CLIP = "openai/clip-vit-large-patch14"
 
 DEFAULT_QWEN27B_MODEL = os.environ.get(
     "QWEN27B_MODEL",
@@ -156,24 +149,6 @@ def _atomic_write_json(path: str | Path, obj: Any) -> None:
     os.replace(tmp, p)
 
 
-def _import_badcase():
-    d = str(REWARD_DIR / "badcase")
-    if d not in sys.path:
-        sys.path.insert(0, d)
-    import backends  # noqa: F401  (dir added above)
-
-    return backends
-
-
-def _import_ctr():
-    d = str(REWARD_DIR / "ctr")
-    if d not in sys.path:
-        sys.path.insert(0, d)
-    import infer as ctr_infer  # noqa: F401
-
-    return ctr_infer
-
-
 # ---------------------------------------------------------------------------
 # badcase：Qwen3.8-27B 逐图审核
 # ---------------------------------------------------------------------------
@@ -215,8 +190,9 @@ def _get_qwen_backend(model_path: str, device: str, max_new_tokens: int,
     with _QWEN_INIT_LOCK:
         backend = _QWEN_BACKENDS.get(key)
         if backend is None:
-            backends = _import_badcase()
-            backend = backends.QwenBackend(
+            from code.reward.badcase.inference.backends import QwenBackend
+
+            backend = QwenBackend(
                 model_path=model_path,
                 device=device,
                 max_new_tokens=max_new_tokens,
@@ -521,13 +497,13 @@ def _load_ctr_state(ckpt: Path, device: str, clip_name: str) -> dict:
             return _CTR_CACHE[key]
 
         import torch
-        from model import CTRRewardModel  # ctr dir is on sys.path
+        from code.reward.ctr.model.ctr_rm_v1 import CTRRewardModelV1
 
         ck = _torch_load(ckpt)
         state = ck["model"]
         vision_dim, text_dim = _infer_model_dims(state)
         arch = _infer_ctr_arch(state)
-        model = CTRRewardModel(
+        model = CTRRewardModelV1(
             struct_dim=int(ck["struct_dim"]),
             vision_dim=vision_dim,
             text_dim=text_dim,
@@ -584,15 +560,6 @@ def ctr_backend() -> str:
     if raw == "v3":
         return "v3"
     raise ValueError(f"unknown SCORE_CTR_BACKEND={raw!r} (allowed: unset, big2, v3)")
-
-
-def _score_v3_module():
-    v3_dir = str(REWARD_DIR / "ctr_v3")
-    if v3_dir not in sys.path:
-        sys.path.insert(0, v3_dir)
-    import score_v3  # noqa: PLC0415
-
-    return score_v3
 
 
 class CtrNotReady(RuntimeError):
@@ -658,13 +625,15 @@ def score_ctr(
     clip_name: str | None = None,
 ) -> dict:
     """同广告内的 CTR reward 相对分（不是 pCTR，不能跨广告比较）。"""
-    # 可选后端（默认不变）：SCORE_CTR_BACKEND=v3 -> code/reward/ctr_v3/score_v3.py（去文字偏置的 CTR RM v3）
+    # 可选后端（默认不变）：SCORE_CTR_BACKEND=v3 -> code/reward/ctr/inference/score_v3.py（去文字偏置的 CTR RM v3）
     try:
         backend = ctr_backend()
     except ValueError as e:   # unknown value: never fall back silently to big2
         return {"score": None, "note": "同广告内相对分", "error": str(e)}
     if backend == "v3":
-        return _score_v3_module().score_ctr(case, image_paths, device=device, clip_name=clip_name)
+        from code.reward.ctr.inference import score_v3
+
+        return score_v3.score_ctr(case, image_paths, device=device, clip_name=clip_name)
     ckpt = Path(ckpt) if ckpt else _env_path("SCORE_CTR_CKPT", DEFAULT_CTR_CKPT)
     device = _clip_device(device)
     clip_name = clip_name or os.environ.get("SCORE_CLIP_MODEL", DEFAULT_CTR_CLIP)
@@ -680,7 +649,8 @@ def score_ctr(
         return {"score": None, "note": note, "error": f"invalid image(s): {bad}"}
 
     try:
-        ctr_infer = _import_ctr()
+        from code.reward.ctr.inference.infer import _struct_vec
+
         st = _load_ctr_state(ckpt, device, clip_name)
         model = st["model"]
         with _CLIP_INFER_LOCK, st["lock"]:
@@ -694,7 +664,7 @@ def score_ctr(
                 [title or FEED_QUERY_TOKEN, query or FEED_QUERY_TOKEN],
             )
             attrs = _ctr_attrs(case, len(paths))
-            struct = ctr_infer._struct_vec(st["vocab"], attrs)
+            struct = _struct_vec(st["vocab"], attrs)
 
             import numpy as np
             import torch
@@ -720,167 +690,7 @@ def score_ctr(
 # ---------------------------------------------------------------------------
 # Relevance：CLIP-L/14 LoRA，query × 图集
 # ---------------------------------------------------------------------------
-
-_REL_INIT_LOCK = threading.Lock()
-_REL_CACHE: dict[tuple[str, str], dict] = {}
-
-# LoRA 加载需要 peft，但 unifiedreward 这个共享 venv 里没有装（也不应该改它）。
-# 用现成的 wheel 目录：优先节点本地 staging（NVMe 快），回退仓库 tmp/pylibs。
-_PEFT_LIB_CANDIDATES = (
-    Path("/mnt/local/localcache00/pylibs_peft"),
-    REPO_ROOT / "tmp/pylibs/peft_py311",
-)
-_PEFT_READY = False
-
-
-def _ensure_peft_libs() -> None:
-    """让 `import peft` 可用，不修改共享 venv。幂等，可多次调用。"""
-    global _PEFT_READY
-    if _PEFT_READY:
-        return
-    try:
-        import peft  # noqa: F401
-    except ModuleNotFoundError:
-        extra = [p for p in os.environ.get("SCORE_PYLIBS", "").split(":") if p]
-        for raw in (*extra, *map(str, _PEFT_LIB_CANDIDATES)):
-            d = Path(raw)
-            if (d / "peft").is_dir():
-                # append 而不是 insert：venv 里已有的新版依赖（numpy/safetensors/
-                # transformers…）优先，只补缺的 peft/accelerate。
-                sys.path.append(str(d))
-                break
-        import peft  # noqa: F401
-    _PEFT_READY = True
-
-
-def _load_relevance_state(ckpt: Path, device: str) -> dict:
-    key = (str(ckpt), device)
-    with _REL_INIT_LOCK:
-        if key in _REL_CACHE:
-            return _REL_CACHE[key]
-
-        _ensure_peft_libs()
-        d = str(REWARD_DIR / "relevance")
-        if d not in sys.path:
-            sys.path.insert(0, d)
-        import train_clip_finetune as rt
-
-        ck = _torch_load(ckpt)
-        args = ck.get("args") or {}
-        clip_name = ck.get("clip_name") or DEFAULT_RELEVANCE_CLIP
-        fusion_mode = ck.get("fusion_mode", "max")
-        if fusion_mode != "max":
-            raise RuntimeError(
-                f"relevance fusion={fusion_mode!r} is not supported by score_carousel "
-                "(only max-cos; pick a fusion=max ckpt)"
-            )
-        # 串行化 CLIP 权重加载：两个 worker 同时从 NAS 拉 L/14 会互相拖慢。
-        with _CLIP_INIT_LOCK:
-            if device == "cpu":
-                import torch
-
-                torch.set_num_threads(min(16, os.cpu_count() or 8))
-            model, processor, fusion = rt.build_model(
-                ck.get("mode", "lora"),
-                device,
-                clip_name,
-                lora_r=int(args.get("lora_r", 16)),
-                lora_alpha=int(args.get("lora_alpha", 32)),
-                lora_dropout=float(args.get("lora_dropout", 0.05)),
-                fusion_mode=ck.get("fusion_mode", "max"),
-                fusion_hidden=int(args.get("fusion_hidden", 0)),
-                fusion_dropout=float(args.get("fusion_dropout", 0.1)),
-                fusion_heads=int(args.get("fusion_heads", 8)),
-            )
-        _missing, unexpected = model.load_state_dict(ck["model"], strict=False)  # LoRA 只存 adapter
-        if ck["model"] and len(unexpected) == len(ck["model"]):
-            raise RuntimeError(
-                "relevance checkpoint weights did not match the model "
-                f"(unexpected={len(unexpected)}/{len(ck['model'])}); "
-                "check peft/transformers versions"
-            )
-        if ck.get("fusion"):
-            fusion.load_state_dict(ck["fusion"])
-        model.eval()
-        fusion.eval()
-        metrics = ck.get("metrics") or {}
-        thresholds = metrics.get("thresholds")
-        if not (isinstance(thresholds, (list, tuple)) and len(thresholds) == 3):
-            raise RuntimeError("relevance ckpt has no 3-level thresholds")
-        state_obj = {
-            "model": model,
-            "processor": processor,
-            "fusion": fusion,
-            "tau": float(ck.get("tau") or args.get("tau_init") or 0.07),
-            "thresholds": [float(x) for x in thresholds],
-            "device": device,
-            "lock": threading.Lock(),
-        }
-        _REL_CACHE[key] = state_obj
-        return state_obj
-
-
-def score_relevance(
-    case: dict,
-    image_paths: list[str],
-    *,
-    ckpt: str | Path | None = None,
-    device: str | None = None,
-) -> dict:
-    """query × 图集相关性：{"score": 0-1, "label": 高相关|中相关|低相关}。
-
-    label 用 relevance 模型自带的 4 档阈值；「不相关」按契约并入「低相关」。
-    """
-    ckpt = Path(ckpt) if ckpt else _env_path("SCORE_RELEVANCE_CKPT", DEFAULT_RELEVANCE_CKPT)
-    device = _clip_device(device)
-
-    if not ckpt.is_file():
-        return {"score": None, "label": None, "error": f"relevance ckpt not found: {ckpt}"}
-    paths = [str(_resolve_path(p)) for p in image_paths][:MAX_IMAGES]
-    if not paths:
-        return {"score": None, "label": None, "error": "no candidate images"}
-    bad = [p for p in paths if not _valid_image(p)]
-    if bad:
-        return {"score": None, "label": None, "error": f"invalid image(s): {bad}"}
-
-    product = case.get("product") or {}
-    query = str(case.get("query") or "").strip()
-    if not query:
-        # query 缺失时退回标题/商品名，保证页面仍有分数；口径见 README。
-        query = str(case.get("title") or product.get("name") or "").strip()
-    if not query:
-        return {"score": None, "label": None, "error": "case has no query/title for relevance"}
-
-    try:
-        st = _load_relevance_state(ckpt, device)
-        import torch
-        import torch.nn.functional as F
-
-        with _CLIP_INFER_LOCK, st["lock"]:
-            imgs = _load_rgb_images(paths)
-            inputs = st["processor"](images=imgs, return_tensors="pt")
-            inputs = {k: v.to(device) for k, v in inputs.items()}
-            with torch.no_grad():
-                img = _clip_feature_tensor(st["model"].get_image_features(**inputs))
-                img = F.normalize(img.float(), dim=-1)
-                text = st["processor"](text=[query], return_tensors="pt", padding=True,
-                                       truncation=True, max_length=64)
-                text = {k: v.to(device) for k, v in text.items()}
-                txt = _clip_feature_tensor(st["model"].get_text_features(**text))
-                txt = F.normalize(txt.float(), dim=-1)
-                max_cos = float((txt[0] @ img.T).max())
-
-        low, mid, high = st["thresholds"]
-        if max_cos >= high:
-            label = "高相关"
-        elif max_cos >= mid:
-            label = "中相关"
-        else:
-            label = "低相关"  # 含模型 4 档里的「不相关」
-        score = float(torch.sigmoid(torch.tensor(max_cos / st["tau"])))
-        return {"score": round(score, 4), "label": label}
-    except Exception as e:  # noqa: BLE001
-        return {"score": None, "label": None, "error": f"{type(e).__name__}: {e}"}
+from code.reward.relevance.inference.scorer import score_relevance  # noqa: E402, F401
 
 
 # ---------------------------------------------------------------------------

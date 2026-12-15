@@ -1,0 +1,29 @@
+dataset:
+  groups: "B0,B1,B1long,B1list"
+  attr: none
+  split: 20261116
+
+model:
+  plan_drop: 0.1
+  long_dropout: 0.3
+
+train:
+  seeds: [42, 43, 44]
+  batch: 128
+  long_steps: 20000
+  long_lr: 1.0e-4
+  long_wd: 0.1
+  cap: 12
+  list_tau: 1.0
+  bt_coef: 0.5
+  rel_thr: 200.0
+  bt_weight: log1p
+  isq: 0.5
+  a0: 2.0
+  device: cuda
+
+eval:
+  curve_every: 4000
+
+out:
+  out: tmp/output/ctr_v4_83d

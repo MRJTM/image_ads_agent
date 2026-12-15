@@ -1,5 +1,7 @@
 # Badcase Reward Model — 推理
 
+> 本 area 无训练代码，推理直接用 27B。
+
 按 2026-11-05 方案实现的 badcase 评估推理代码（暂不含训练）。输入是
 `url_parse` 的商品事实 + 参考商品图，以及待审核的生成 carousel 图片；输出
 `badcase_list`、`reason`、`score`。三路后端可互换：
@@ -19,7 +21,7 @@
 | `run_eval.py` | 批量推理入口；JSONL 断点续跑，最终写 `<backend>.json` |
 | `evaluate.py` | Qwen / DeepSeek 对 Gemini 的 badcase 类型一致性 + score L1 |
 | `normalize_results.py` | 把已有结果统一成 `badcase_list=中文名` + `badcase_codes=code` |
-| `scripts/run_qwen_worker.sh` | 在 workspace GPU worker 上跑 Qwen |
+| `scripts/infer_badcase_qwen_worker.sh` | 在 workspace GPU worker 上跑 Qwen |
 
 ## Badcase 类型
 
@@ -49,7 +51,7 @@
 ## 输入 / 输出
 
 输入数据（单图生成对比）：
-`tmp/benchmark/carousel_reward/20261001_20261030_feed/image_gen_baseline/`
+`tmp/output/20261111_045200_image_gen_baseline_flux-gemini/`
 
 - `cases.json`：100 个 case，含 `product`（url_parse 商品事实）、
   `reference_images[].local_path`、`prompt`、`overlay_text`、`query`
@@ -88,14 +90,14 @@ code 也会在落盘前替换成中文名。
 
 ```bash
 # DeepSeek flash（8 并发）
-python code/reward/badcase/run_eval.py --backend deepseek --workers 8
+python3 -m code.reward.badcase.inference.run_eval --backend deepseek --workers 8
 
 # Gemini 3.6 flash（生成评估 + 一致性参照）
-python code/reward/badcase/run_eval.py --backend gemini --workers 8
+python3 -m code.reward.badcase.inference.run_eval --backend gemini --workers 8
 
 # Qwen3.8-27B（先 smoke 1 条，再全量；worker 上跑）
 mlx worker login 1174954 -- bash -lc \
-  'bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/reward/badcase/scripts/run_qwen_worker.sh --limit 1'
+  'bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/reward/badcase/script/infer_badcase_qwen_worker.sh --limit 1'
 ```
 
 API key：`TOAPIS_API_KEY`；base URL 默认 `https://toapis.cn/v1`（可用
@@ -105,7 +107,7 @@ API key：`TOAPIS_API_KEY`；base URL 默认 `https://toapis.cn/v1`（可用
 路由超时，可切到同一模型的官方路由（实测 2–3s 的简单请求、~2min 的视觉请求）：
 
 ```bash
-python code/reward/badcase/run_eval.py --backend gemini \
+python3 -m code.reward.badcase.inference.run_eval --backend gemini \
   --model gemini-3.6-flash-official --workers 16
 ```
 
@@ -151,7 +153,7 @@ Qwen 27B 单样本推理较慢（视觉 prefill + 27B decode，首次还会触�
 
 ```bash
 # 8B 全量 / 子集（约 35–70s/张）
-bash code/reward/badcase/scripts/run_qwen_worker.sh \
+bash code/reward/badcase/script/infer_badcase_qwen_worker.sh \
   --qwen-model /tmp/qwen8b --max-new-tokens 500 --image-max-edge 640
 ```
 
@@ -161,17 +163,17 @@ bash code/reward/badcase/scripts/run_qwen_worker.sh \
 
 ```bash
 # 27B 子集，写到 badcase_eval/qwen27b.json，页面会自动读取
-bash code/reward/badcase/scripts/entry_badcase_qwen.sh \
+bash code/reward/badcase/script/infer_badcase_qwen.sh \
   --qwen-model /tmp/qwen38 --out-name qwen27b \
   --gen-models original,gpt_image_2_6_sunburst,nano_banana_2_1,qwen_image_2_1 \
-  --case-ids "$(cat tmp/qwen27b_case_ids.txt)"
+  --case-ids "$(cat code/reward/badcase/script/case_ids/qwen27b_case_ids.txt)"
 ```
 
 单卡可以并行跑多个 8B 进程（每进程约 17GB）：
 
 ```bash
 BAD_CASE_NPROC=2 OUT_DIR=.../badcase_eval/qwen1280 \
-  bash code/reward/badcase/scripts/entry_badcase_qwen.sh
+  bash code/reward/badcase/script/infer_badcase_qwen.sh
 ```
 
 常用参数：`--limit N`、`--case-ids id1,id2`、`--gen-models a,b`、`--force`、
@@ -181,7 +183,7 @@ BAD_CASE_NPROC=2 OUT_DIR=.../badcase_eval/qwen1280 \
 ## 一致性评估
 
 ```bash
-python code/reward/badcase/evaluate.py
+python3 -m code.reward.badcase.eval.evaluate
 ```
 
 对每个 case 比较 Qwen / DeepSeek 与 Gemini：

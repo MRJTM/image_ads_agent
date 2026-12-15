@@ -1,0 +1,20 @@
+dataset:
+  groups: "C1,C2,C3"
+  split: 20261116
+
+model:
+  dropout: 0.3
+  plan_drop: 0.1
+
+train:
+  seeds: [42, 43, 44]
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  device: cuda
+
+eval:
+  curve_every: 4000
+
+out:
+  out: tmp/output/ctr_v4_step3

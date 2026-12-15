@@ -4,7 +4,7 @@
 
 **以后相关性 reward 打分/排序统一使用本版本：直接 fine-tune 100% URL-disjoint 的 CLIP-L/14 双塔（max-cos）。**
 
-- **Checkpoint**：`outputs/20261109_071016_relevance_clip_scale/runs/base_100/best.pt`
+- **Checkpoint**：`tmp/output/20261109_071016_relevance_clip_scale/runs/base_100/best.pt`
   （LoRA adapter，约 39MB；`mode=lora`，`tau=0.062106`）。
 - **训练数据**：`carousel_query_train_ids_url_disjoint.json` 全部 19,859 个 carousel × 20 query，2 epoch。
 - **训练 setting**：CLIP-L/14；LoRA r=16 / α=32 / dropout=0.05，注入
@@ -35,16 +35,16 @@
 
 - `clip_baseline_eval.py`：CLIP-only 相关性 baseline。冻结 CLIP ViT-L/14，query 走 text tower，carousel 取预计算 image features 的最大 cosine；零训练。
 - 验证集：1,000 个 carousel × 20 条 query（高/中/低/不相关各 5 条），来自
-  `tmp/benchmark/carousel_reward/20261001_20261030_feed/carousel_query/carousel_query_gen_res.json`；
+  `tmp/benchmark/20261001_20261030_feed/feature/20261106_query_gen_gemini-3.6-flash+deepseek-flash/carousel_query_gen_res.json`；
   GT score 在 `carousel_query_gen_scores.json`。
 
 ## 运行
 
 ```bash
-python3 code/reward/relevance/clip_baseline_eval.py
+python3 code/reward/relevance/eval/clip_baseline_eval.py
 ```
 
-默认输出到 `outputs/<date>_<time>_relevance_clip_baseline/`：
+默认输出到 `tmp/output/<date>_<time>_relevance_clip_baseline/`：
 
 - `predictions.csv`：每条 query-carousel 的 GT label/score、预测 cosine、映射后的 0–1 分、预测等级。
 - `metrics.json`：4 类准确率、per-class P/R/F1、混淆矩阵、within-carousel pairwise 排序一致性（整体 / 分等级对 / 分 gap）、score 分布。
@@ -61,11 +61,11 @@ python3 code/reward/relevance/clip_baseline_eval.py
 ## 环境
 
 - CLIP-L/14 从本机共享 HF cache 读取：`HF_HOME=/mnt/bn/genai-global-apply-ml/zhijie/hf_cache`（脚本已设默认值，可用环境变量覆盖）。
-- 图像特征直接复用 `tmp/benchmark/carousel_reward/20261001_20261030_feed/embedding/vision_emb_l14.npz`，不需要重新跑视觉编码。
+- 图像特征直接复用 `tmp/benchmark/20261001_20261030_feed/feature/20261104_image_embedding_clip-L14/vision_emb_l14.npz`，不需要重新跑视觉编码。
 
 ## CLIP 微调（relevance SFT）
 
-`train_clip_finetune.py` 在 baseline 的双塔 CLIP-L/14 上做 relevance 微调：
+`train_relevance_rm.py` 在 baseline 的双塔 CLIP-L/14 上做 relevance 微调：
 
 - query 走 text tower，carousel 的每张图走 vision tower，query 与 carousel 的分数取
   所有图片 cosine 的最大值，`s = sigmoid(max_cos / τ)`，τ 可学习。
@@ -83,12 +83,17 @@ python3 code/reward/relevance/clip_baseline_eval.py
 ```bash
 # 单机 smoke（CPU 也能跑，但很慢）
 HF_HOME=/mnt/bn/genai-global-apply-ml/zhijie/hf_cache \
-python3 code/reward/relevance/train_clip_finetune.py \
+python3 -m code.reward.relevance.train.train_relevance_rm \
   --mode lora --max-train-groups 100 --max-val-groups 50 \
   --epochs 1 --batch-groups 2 --max-images 2 --num-workers 0
 
+# 使用 YAML 训练配置（可叠加命令行覆盖）
+python3 -m code.reward.relevance.train.train_relevance_rm \
+  --config code/reward/relevance/config/relevance_rm_finetune.yaml \
+  --run-name smoke --epochs 1
+
 # 正式任务：1×H100，LoRA/full + loss 配比 grid
-mlx job submitv2 --path code/reward/relevance/configs/mlx_relevance_ft_1g.yaml
+mlx job submitv2 --path code/reward/relevance/script/configs/mlx_relevance_ft_1g.yaml
 ```
 
 每个 run 输出到 `<out-dir>/<run-name>/`：`metrics.json`、`predictions.csv`、
@@ -97,4 +102,4 @@ adapter 权重 + τ）。入口脚本按 val within-carousel pairwise accuracy �
 配置，再用全部 URL-disjoint 数据跑 2 epoch。
 
 环境：CLIP-L/14 读共享 HF cache；`peft` 缺失时入口脚本会装到
-`tmp/pylibs/peft_pyXY`（`--no-deps`，不覆盖镜像的 torch/transformers/numpy）。
+`tmp/env/pylibs/peft_pyXY`（`--no-deps`，不覆盖镜像的 torch/transformers/numpy）。

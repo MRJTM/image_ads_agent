@@ -1,0 +1,47 @@
+# ctr_rm_v5 · 视觉底座定案配置（SigLIP-so400m-384 pooled + dual 读出）
+#
+# 用法（yaml 只提供 argparse 默认值；命令行上的 inputs / seeds / device / steps / out 等仍可覆盖）：
+#   python3 -m code.reward.ctr.train.train_ctr_rm_v5 \
+#       --config code/reward/ctr/model/ctr_rm_v5_siglip_dual.yaml \
+#       train --seeds 42 --device cuda --out tmp/output/<YYYYMMDD_HHMMSS>_ctr_v5_siglip_dual
+#
+# 逐位回退到改动前的 v5（CLIP-L/14 池化基线，state_dict / 初始化 / 前向 / 旧 ckpt 都不变）：
+#   ... train --vision-encoder clipL14 --vision-mode pool
+#   （不必写 --vision-npz：encoder=clipL14 时默认视觉路径就是 .../20261205_image_embedding_clip-L14/vision_emb_l14.npz）
+#
+# 视觉默认值（不写任何 flag 时同样成立）：
+#   vision_encoder=siglip384、vision_mode=dual、
+#   vision_npz=<data_dir>/feature/20261211_img_siglip384/vision_pooled.npz
+#   （键=aweme，值 (n,1152) fp16；与 vision_emb_siglip384.npz 是同一 inode 的硬链接）
+
+dataset:
+  data_dir: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20260809_20261129_feed
+  split_dir: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/tmp/benchmark/20260809_20261129_feed/train_val_test/20261208_image_ctr_reward_v5
+  inputs: [both]
+  pair_type: both
+
+model:
+  text: A+B
+  ocr: "off"
+  dropout: 0.3
+  vision_encoder: siglip384     # clipL14 = 旧基线（768 维）
+  vision_mode: dual             # pool = 旧 SeqBranch（逐位回退）
+  vision_dropout: 0.05          # 仅 dual 使用；与 img 侧 ImgV5Config 同默认
+  attn_dropout: 0.10
+  drop_path: 0.10
+
+train:
+  seeds: [42, 43, 44]
+  steps: 9200
+  batch: 128
+  lr: 0.0001
+  wd: 0.1
+  clip: 5.0
+  warmup: 0.05
+  device: cuda
+  threads: 16
+
+eval:
+  eval_every: 200
+  log_every: 100
+  eval_B: 2000

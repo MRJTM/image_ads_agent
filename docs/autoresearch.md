@@ -2,7 +2,7 @@
 
 ## Objective
 Lower the steady-state per-step wall time of the 8-card GRPO debug loop
-(`code/rl/run_debug.py --mode train`, vLLM rollout, G=16, flux_steps=8) from the
+(`code/agent/trainer/run_debug.py --mode train`, vLLM rollout, G=16, flux_steps=8) from the
 measured baseline **50.1 s** toward **<=38 s** (ideally near 30 s), WITHOUT
 changing the training math or degrading quality. One variable per experiment.
 
@@ -26,29 +26,29 @@ Setup cost ~5-6 min/run (vLLM ~54 s + flux pool ~47 s load + 4 steps).
 ## How to Run
 On worker 1198342 (after stopping keepalive):
 ```
-cd $M && setsid nohup bash code/rl/scripts/eval_step.sh <tag> > outputs/autoresearch/<tag>.launch.log 2>&1 &
+cd $M && setsid nohup bash code/agent/script/eval_planner_policy_step.sh <tag> > tmp/output/autoresearch/<tag>.launch.log 2>&1 &
 ```
-Read `outputs/autoresearch/<tag>/{metrics.txt,DONE}` on shared disk.
-Guard (quality): `bash code/rl/scripts/guard_12case.sh <tag>` -> GUARD_PASS.
+Read `tmp/output/autoresearch/<tag>/{metrics.txt,DONE}` on shared disk.
+Guard (quality): `bash code/agent/script/diag_agent_guards_12case.sh <tag>` -> GUARD_PASS.
 
 ## Files in Scope (only these may be edited)
-- code/rl/vllm_backend.py
-- code/rl/scheduler.py
-- code/rl/scripts/vllm_guarded.sh
-- code/rl/scripts/eval_step.sh  (new)
-- code/rl/scripts/parse_metrics.py (new)
-- code/rl/scripts/guard_12case.sh, parse_guard.py (new)
-- outputs/autoresearch/*
+- code/agent/inference/vllm_backend.py
+- code/agent/trainer/scheduler.py
+- code/agent/script/launch_vllm_guarded.sh
+- code/agent/script/eval_planner_policy_step.sh  (new)
+- code/agent/script/parse_metrics.py (new)
+- code/agent/script/diag_agent_guards_12case.sh, parse_guard.py (new)
+- tmp/output/autoresearch/*
 
 ## Off Limits (read-only)
-code/reward/*, code/agent/*, eval case set, FLUX_STEPS (fixed 8),
-code/rl/scripts/entry_grpo_debug.sh, code/image_gen/mlx_config_grpo_32gpu_p1.yaml,
-run_debug.py multi-node branch, webs/*. Training math (GRPO loss/advantage/PPO)
+code/{ctr,relevance,badcase}/*, code/agent/*, eval case set, FLUX_STEPS (fixed 8),
+code/agent/script/train_planner_policy_debug.sh, code/image_gen/script/mlx_config_grpo_32gpu_p1.yaml,
+train_planner_policy_step.py multi-node branch, webs/*. Training math (GRPO loss/advantage/PPO)
 must not change. Concurrent agent (Task A) owns entry/multinode/yaml; do not
 touch. No broad git commits (shared workspace) - audit via per-run change.patch.
 
 ## Constraints
-- 8 GPUs; vLLM always via vllm_guarded.sh (never bare).
+- 8 GPUs; vLLM always via launch_vllm_guarded.sh (never bare).
 - Fixed eval contract: --limit-cases 1 --group-size 16 --flux-steps 8, fixed seed.
 - Guard: 12-case CTR >= baseline-0.10, parse_rate==1.0, dup_rate<0.05.
 - Keep/discard only when delta > noiseFloor. One variable per run.

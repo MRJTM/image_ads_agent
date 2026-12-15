@@ -1,0 +1,125 @@
+# GRPO training v2: 4 nodes x 8xH100 = 32 cards, synchronous data parallel.
+#
+# Entrypoint -> code/agent/script/train_planner_policy_debug.sh (NUM_NODES=4 branch).
+# Every pod runs ONE long-lived code/agent/train/train_planner_policy_step.py on its own case shard
+# (case_index % 4 == rank); ranks come from tmp/output/rl/<RUN>/nodes/*.json.
+# LoRA weights are averaged (FedAvg, equal weight) every SYNC_EVERY steps via
+# tmp/output/rl/<RUN>/sync/stepNNN/{rankR,merged}/ on the shared bytenas volume.
+#
+# v2 vs v1 (v1 ran ~200s/step = 7.6 days/epoch, over the 5-day budget):
+#   * vLLM actually starts: VLLM_PY points at the cloud-disk venv_vllm2 (the
+#     pod has no /mnt/local/localcache00, so v1 fell back to HF sampling and
+#     gen took 153-195s instead of ~5s).
+#   * VLLM_ENFORCE_EAGER=0 -> CUDA graphs (gen 19s -> 4.4s in the 8-GPU sweep).
+#   * vLLM owns GPU7 alone; FLUX keeps GPU1..6 (flux_wall stays ~21s).
+#   * klein staging is awaited (was "start in background, train anyway"), so
+#     FLUX reads node-local NVMe instead of the FUSE tree (76s -> 21s/step).
+#
+# Per-node layout: GPU0 = policy + CTR reward, GPU7 = dedicated vLLM,
+# GPU1..6 = 6 FLUX replicas.
+caption: 'grpo_rl_32gpu_v4'
+jobDefVersion:
+  entrypointMode: FULL_SCRIPT
+  name: 'grpo_rl_32gpu_v4'
+  trainingDataSource: 'OTHER'
+  useUserData: false
+  dataSource: 'OTHER'
+  gitRepo:
+    mnt: /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent
+  imageMeta:
+    imageSource: vid
+    imageVid: d46ot83c77uf040qop9g
+  lazyDownloadCode: true
+  resource:
+    arnoldConfig:
+      bytenasVolumes:
+        - accessMode: RW
+          name: genai-global-apply-ml
+      clusterId: 4
+      clusterName: cloudnative-maliva
+      groupIds:
+        - 270
+      multiResourcePool: true
+      roles:
+        - cpu: 96
+          gpu: 8
+          gpuv: "H100-SXM-80GB"
+          memory: 400000
+          name: worker
+          num: 4
+          ports: 1
+          queueName: compute-375-aliyun.va-cloudnative-aigcp-creativity.minipod.malivagcppd.b-guarantee
+    backend: ARNOLD
+jobRunParams:
+  entrypointFullScript: |
+    bash /mnt/bn/genai-global-apply-ml/zhijie/code/algo/image_ads_agent/code/agent/script/train_planner_policy_debug.sh
+  envsList:
+    ARNOLD_BVC_REGION_V6: maliva
+    COMPLIANCE_MODE: sidecar
+    COMPLIANCE_MODE_SIDECAR: "true"
+    COMPLIANCE_MODE_SIDECAR_IMAGE: aliyun-va-hub.byted.org/base/dac_network_agent:1.0.0.142
+    TRAINING_DATA_SOURCE: "OTHER"
+    USE_USER_DATA: "false"
+
+    # --- launcher selection ---------------------------------------------
+    MODE: "train"
+    RUN_NAME: "grpo_rl_32gpu_v4_20261124"
+    # NUM_NODES>1 时 entry 走多节点长跑分支（每个 pod 一个 run_debug 进程）
+    NUM_NODES: "4"
+    SYNC_EVERY: "20"                # 每 20 步做一次 4-rank LoRA 等权平均
+    RANK_TIMEOUT: "300"
+    SYNC_TIMEOUT: "600"
+
+    # --- 规模 -------------------------------------------------------------
+    # 训练集 26,394 case；每 rank 分片 6,599 case；每步 2 case（全局 8）。
+    # 3,300 步 = 每 rank 一个完整 epoch。
+    CASES: "0"
+    MAX_STEPS: "3300"
+    CASES_PER_STEP: "2"
+    LIMIT_CASES: "0"
+    CASES_FILE: tmp/output/rl/_dataset_cache/train_cases.json
+
+    # --- GRPO ------------------------------------------------------------
+    GROUP_SIZE: "16"
+    IMGS_PER_PLAN: "2"
+    SEED: "20261123"
+    LR: "1.0e-6"
+    CLIP: "0.2"
+    TEMPERATURE: "1.0"
+    TOP_P: "0.95"
+    SAVE_EVERY: "5"
+
+    # --- 卡布局 / 并行度（每个节点同一套本地布局）-------------------------
+    # GPU7 只跑 vLLM：独占卡才能开 CUDA graphs，也不再和 policy 抢显存。
+    GPU_PLAN: "0:policy,7:vllm,1-6:flux"
+    VLLM_GPU: "7"
+    FLUX_REPLICAS: "6"              # GPU1..6，每卡一个 replica
+    FLUX_MODEL: flux-3-klein
+    FLUX_STEPS: "8"
+    POLICY_BATCH: "4"               # gc=1 下已验证不 OOM（35.3s/step）
+    POLICY_GRAD_CKPT: "1"           # gc=0 在 GPU0 会 OOM 77.7GB
+    SCORE_CLIP_DEVICE: "cuda:0"
+    CASE_BATCH: "1"
+    POLICY_LOGPROB_BATCH: "1"
+    POLICY_LOGPROB_CHUNK: "0"
+    ROLLOUT_BACKEND: "vllm"
+
+    # --- vLLM（云盘 venv：pod 上没有 /mnt/local/localcache00）-------------
+    VLLM_PY: /mnt/bn/genai-global-apply-ml/zhijie/envs/venv_vllm2/bin/python
+    VLLM_PORT: "8127"
+    VLLM_ENFORCE_EAGER: "0"
+    VLLM_READY_TIMEOUT: "900"         # CUDA graphs：gen 19.1s -> 4.4s
+    VLLM_GPU_UTIL: "0.5"            # 独占卡，40G 权重+KV
+    VLLM_MAX_SECONDS: "259200"      # 3 天；引擎活不过训练会导致 rollout 崩
+    VLLM_MODEL: "/tmp/qwen3vl8b"    # entry 已把 qwen stage 到本地 /tmp
+
+    # --- staging（bytenas FUSE 单流仅 ~3.5MB/s，先并行拷到本地盘）--------
+    STAGE_ROOT: /tmp
+    STREAMS: "24"
+    CHUNKS: "4"
+    KLEIN_STAGE_TIMEOUT: "1800"     # 等 staging 完成；失败重试一次（32 路）
+    HEARTBEAT: "on"                 # 加载/拷贝期防平台按低 SM 回收
+
+    # flux 与 policy 解释器都需要（见 code/agent/misc/ENV.md）
+    TVM_FFI_DISABLE_TORCH_C_DLPACK: "1"
+namespace: /user/caozhijie.07

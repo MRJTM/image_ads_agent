@@ -1,11 +1,10 @@
 tmp/
 .venv/
 code/rl/envs/venv_rl/
+code/agent/script/envs/venv_rl/
 data
 __pycache__/
 *.pyc
-outputs/*
-!outputs/overview.md
 models
 .hf_cache/
 span.log

@@ -156,7 +156,7 @@
     <div class="card"><h2 id="t-c4">学习率</h2><canvas id="c-lr"></canvas>
       <div class="legend" id="l-c4"><span><i style="background:#722ed1"></i>lr</span></div></div>
   </div>
-  <div class="note" id="srcNote">数据来源：outputs/&lt;run&gt;/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。</div>
+  <div class="note" id="srcNote">数据来源：tmp/output/&lt;run&gt;/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。</div>
 </main>
 <div class="ctip" id="chartTip"></div>
 <script>
@@ -712,7 +712,7 @@ function drawRLAll(metrics) {
   el('l-c3').innerHTML = '<span><i style="background:#3370ff"></i>train KL</span><span><i style="background:#f53f3f"></i>val KL</span>';
   el('t-c4').textContent = 'Learning Rate（横轴 step）';
   el('l-c4').innerHTML = '<span><i style="background:#722ed1"></i>lr</span>';
-  el('srcNote').textContent = '数据来源：outputs/rl/<run>/rank*/step_metrics.jsonl（按 step 聚合多 rank 均值；val 为 100 条独立验证集定期评测）。';
+  el('srcNote').textContent = '数据来源：tmp/output/rl/<run>/rank*/step_metrics.jsonl（按 step 聚合多 rank 均值；val 为 100 条独立验证集定期评测）。';
 
   const timeByStep = buildTimeMap(metrics);
   const valPts = metrics.filter(m => m.val_reward != null);
@@ -803,7 +803,7 @@ function drawAll(metrics) {
   el('l-c3').innerHTML = '<span><i style="background:#3370ff"></i>train AUC</span><span><i style="background:#f53f3f"></i>val AUC</span><span><i style="background:#c9cdd4;border-top:1px dashed #86909c"></i>可用门槛 0.65</span>';
   el('t-c4').textContent = '学习率';
   el('l-c4').innerHTML = '<span><i style="background:#722ed1"></i>lr</span>';
-  el('srcNote').textContent = '数据来源：outputs/<run>/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。';
+  el('srcNote').textContent = '数据来源：tmp/output/<run>/metrics.jsonl。train AUC 在训练集抽样上算，val AUC 在按时间切分的 holdout 上算；两者差距过大即过拟合信号。';
   const timeByStep = buildTimeMap(metrics);
   const evals = metrics.filter(m => m.train_auc != null || m.val_auc != null);
   drawChart(el('c-loss'), [

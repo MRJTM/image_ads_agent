@@ -1,0 +1,27 @@
+dataset:
+  inputs: [both]
+  pair_type: both
+
+model:
+  text: A+B
+  ocr: "off"
+  dropout: 0.3
+
+train:
+  seeds: [42, 43, 44]
+  steps: 9200
+  batch: 128
+  lr: 1.0e-4
+  wd: 0.1
+  clip: 5.0
+  warmup: 0.05
+  device: cuda
+  threads: 16
+
+eval:
+  eval_every: 200
+  log_every: 100
+  eval_B: 2000
+
+out:
+  out: tmp/output/20261208_183800_ctr_v5_formal_both
